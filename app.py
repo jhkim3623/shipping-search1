@@ -560,6 +560,7 @@ def clean_and_safe_display(
     disabled_cols=None,
     column_width_overrides=None,
     selection_key=None,
+    selection_mode="single-row",
 ):
     if df is None:
         df = pd.DataFrame()
@@ -732,7 +733,7 @@ def clean_and_safe_display(
             hide_index=True,
             key=selection_key,
             on_select="rerun",
-            selection_mode="single-row",
+            selection_mode=selection_mode,
         )
         return selection_event
 
@@ -5635,9 +5636,11 @@ if active_main_tab == "🔎 품목 검색":
                             "총매출액": 110,
                         },
                         selection_key="product_search_row_select",
+                        selection_mode="multi-row",
                     )
 
-                    # ── 신규: 선택 품목 거래처별 분석 (탭 이동 없이 하단 표시) ──
+                    # ── 신규: 선택 품목 거래처별 분석 ──
+                    #    원가 카드는 '드롭다운으로 1개 선택' / 거래처별 출고 이력은 '선택 품목별 블록 순차 표시'
                     _ps_sel_rows = []
                     if product_search_event is not None:
                         try:
@@ -5653,45 +5656,94 @@ if active_main_tab == "🔎 품목 검색":
                                 except Exception:
                                     _ps_sel_rows = []
 
-                    if _ps_sel_rows:
-                        _ps_row_idx = int(_ps_sel_rows[0])
-                        if 0 <= _ps_row_idx < len(product_search_view):
-                            _ps_selected_code = str(product_search_view.iloc[_ps_row_idx]["품목코드"])
-                            st.markdown("---")
-                            st.markdown(f"#### 선택 품목 거래처별 분석 — {_ps_selected_code}")
-                            st.caption("👥 거래처별 검색 탭과 동일한 표를, 선택한 품목 1개만 계산해 탭 이동 없이 바로 보여줍니다. (고속 모드 원칙 유지 · 리스트에서 다른 품목을 클릭하면 이 표만 교체됩니다)")
+                    # 체크박스 다중 선택 → 품목코드 목록(표 순서 유지 · 중복 제거)
+                    _ps_selected_codes = []
+                    for _ps_r in _ps_sel_rows:
+                        try:
+                            _ps_ri = int(_ps_r)
+                        except Exception:
+                            continue
+                        if 0 <= _ps_ri < len(product_search_view):
+                            _ps_code = str(product_search_view.iloc[_ps_ri]["품목코드"])
+                            if _ps_code not in _ps_selected_codes:
+                                _ps_selected_codes.append(_ps_code)
 
-                            # ── 선택 품목 원가 카드 (BOM_제조원가 연동 · 견적 레퍼런스 탭과 동일 표) ──
+                    if _ps_selected_codes:
+                        st.markdown("---")
+                        _ps_multi = len(_ps_selected_codes) > 1
+                        _ps_rule_date = pd.Timestamp("2026-04-15")
+
+                        if _ps_multi:
+                            st.markdown(f"#### 선택 품목 거래처별 분석 — {len(_ps_selected_codes)}개 품목")
+                            st.caption("원가 카드는 아래 드롭다운에서 고른 품목 1개만 표시하고, 거래처별 출고 이력은 선택한 품목 전체를 순서대로 블록으로 쌓아 보여줍니다.")
+                            st.caption("선택 품목: " + " · ".join(_ps_selected_codes))
+
+                            # ── 원가 카드: 드롭다운으로 1개 품목 선택 ──
+                            _ps_cost_pick_key = "product_search_cost_card_pick"
+                            if st.session_state.get(_ps_cost_pick_key) not in _ps_selected_codes:
+                                st.session_state[_ps_cost_pick_key] = _ps_selected_codes[0]
+                            _ps_cost_pick = str(st.selectbox(
+                                "원가 카드로 확인할 품목 (1개 선택)",
+                                options=_ps_selected_codes,
+                                key=_ps_cost_pick_key,
+                                help="원가 카드는 한 번에 1개 품목만 표시합니다. 이력 표는 선택 품목 전체가 아래에 순서대로 표시됩니다.",
+                            ))
                             _ps_cost_row = (
-                                cost_lookup[cost_lookup["품목코드"].astype(str) == _ps_selected_code].copy()
+                                cost_lookup[cost_lookup["품목코드"].astype(str) == _ps_cost_pick].copy()
                                 if (cost_lookup is not None and not cost_lookup.empty and "품목코드" in cost_lookup.columns)
                                 else pd.DataFrame()
                             )
                             _ps_cost_info = _ps_cost_row.iloc[0] if not _ps_cost_row.empty else pd.Series(dtype=object)
                             render_product_cost_card(
-                                _ps_selected_code,
+                                _ps_cost_pick,
+                                _ps_cost_info,
+                                heading="##### 원가 카드 (BOM_제조원가 연동)",
+                                caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다. (위 드롭다운에서 고른 1개 품목)",
+                            )
+                            st.markdown(f"###### 거래처별 출고 이력 — 선택 품목 {len(_ps_selected_codes)}개 순차 표시")
+                        else:
+                            _ps_single_code = str(_ps_selected_codes[0])
+                            st.markdown(f"#### 선택 품목 거래처별 분석 — {_ps_single_code}")
+                            st.caption("👥 거래처별 검색 탭과 동일한 표를, 선택한 품목 1개만 계산해 탭 이동 없이 바로 보여줍니다. (고속 모드 원칙 유지 · 리스트에서 다른 품목을 클릭하면 이 표만 교체됩니다)")
+                            _ps_cost_row = (
+                                cost_lookup[cost_lookup["품목코드"].astype(str) == _ps_single_code].copy()
+                                if (cost_lookup is not None and not cost_lookup.empty and "품목코드" in cost_lookup.columns)
+                                else pd.DataFrame()
+                            )
+                            _ps_cost_info = _ps_cost_row.iloc[0] if not _ps_cost_row.empty else pd.Series(dtype=object)
+                            render_product_cost_card(
+                                _ps_single_code,
                                 _ps_cost_info,
                                 heading="##### 원가 카드 (BOM_제조원가 연동)",
                                 caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다.",
                             )
                             st.markdown("###### 거래처별 출고 이력")
 
-                            _ps_src = q[q["품목코드"].astype(str) == _ps_selected_code].copy()
+                        # ── 거래처별 출고 이력: 선택 품목별 블록 순차 표시 ──
+                        _ps_block_total = len(_ps_selected_codes)
+                        for _ps_block_i, _ps_code in enumerate(_ps_selected_codes, start=1):
+                            _ps_code = str(_ps_code)
+                            if _ps_block_total > 1:
+                                if _ps_block_i > 1:
+                                    st.markdown("---")
+                                st.markdown(f"### {_ps_block_i} / {_ps_block_total} · 품목 {_ps_code}")
+                                st.caption("👥 거래처별 검색 탭과 동일한 표를 이 품목 1개만 계산해 보여줍니다. (아래에서 행을 클릭하면 해당 거래처 원자료가 표시됩니다)")
+
+                            _ps_src = q[q["품목코드"].astype(str) == _ps_code].copy() if "품목코드" in q.columns else pd.DataFrame()
                             _ps_cust_df = build_customer_history_table(_ps_src)
 
                             # 견적 레퍼런스 탭과 동일 사양: 기본 인상기준일 2026-04-15 + 품목현황 시트 인상률,
                             # 최근날짜가 기준일 이전이면 레퍼런스단가 = 최근단가 × (1 + 인상률)
                             if not _ps_cust_df.empty and "최근날짜" in _ps_cust_df.columns and "최근단가" in _ps_cust_df.columns:
-                                _ps_rule_date = pd.Timestamp("2026-04-15")
-                                _ps_rule_df = build_default_quote_price_rules(default_date=_ps_rule_date, target_product_code=_ps_selected_code)
-                                _ps_rate_hit = lookup_item_increase_rate(_ps_selected_code, item_rate_map)
+                                _ps_rule_df = build_default_quote_price_rules(default_date=_ps_rule_date, target_product_code=_ps_code)
+                                _ps_rate_hit = lookup_item_increase_rate(_ps_code, item_rate_map)
                                 if _ps_rate_hit is not None:
                                     _ps_rule_df["인상률(%)"] = float(_ps_rate_hit["rate"])
                                 _ps_adj = apply_quote_price_adjustments(
                                     _ps_cust_df,
                                     rules_df=_ps_rule_df,
                                     default_date=_ps_rule_date,
-                                    target_product_code=_ps_selected_code,
+                                    target_product_code=_ps_code,
                                 )
                                 _ps_cust_df = _ps_cust_df.copy()
                                 for _c in ["단가인상기준일", "적용인상률(%)", "레퍼런스단가"]:
@@ -5707,128 +5759,132 @@ if active_main_tab == "🔎 품목 검색":
                                     st.caption("ℹ️ 품목현황 시트에서 이 품목의 인상률을 찾지 못해 적용인상률 0.00% (레퍼런스단가 = 최근단가)로 표시합니다.")
 
                             if _ps_cust_df.empty:
-                                st.info("선택한 품목이 현재 사이드바 필터(품목코드·점착제코드) 결과에 포함되지 않습니다. 사이드바 필터를 조정하거나 '초기화' 후 다시 시도해 주세요.")
+                                st.info(f"'{_ps_code}' 품목이 현재 사이드바 필터(품목코드·점착제코드) 결과에 포함되지 않습니다. 사이드바 필터를 조정하거나 '초기화' 후 다시 시도해 주세요.")
+                                continue
+
+                            _ps_n_cust = _ps_cust_df["거래처"].nunique() if "거래처" in _ps_cust_df.columns else 0
+                            if start_ts is not None and end_ts is not None:
+                                _ps_period_txt = f"{start_ts.strftime('%Y-%m-%d')} ~ {end_ts.strftime('%Y-%m-%d')}"
                             else:
-                                _ps_n_cust = _ps_cust_df["거래처"].nunique() if "거래처" in _ps_cust_df.columns else 0
-                                if start_ts is not None and end_ts is not None:
-                                    _ps_period_txt = f"{start_ts.strftime('%Y-%m-%d')} ~ {end_ts.strftime('%Y-%m-%d')}"
-                                else:
-                                    _ps_period_txt = "적용된 필터 기간"
-                                st.caption(f"적용 기간: {_ps_period_txt} · 거래처 {_ps_n_cust}개 · {len(_ps_cust_df):,}행")
+                                _ps_period_txt = "적용된 필터 기간"
+                            st.caption(f"적용 기간: {_ps_period_txt} · 거래처 {_ps_n_cust}개 · {len(_ps_cust_df):,}행")
 
-                                _ps_cust_event = clean_and_safe_display(
-                                    _ps_cust_df,
-                                    pinned_cols=["거래처", "품목코드"],
-                                    text_cols=["거래처", "품목코드", "점착제코드", "점착제명", "재단구분", "기준폭이력", "가로폭이력", "최근날짜", "단가인상기준일", "담당자"],
-                                    height=calc_table_height(_ps_cust_df),
-                                    column_width_overrides={
-                                        "거래처": 170,
-                                        "품목코드": 145,
-                                        "점착제코드": 95,
-                                        "점착제명": 120,
-                                        "재단구분": 90,
-                                        "기준폭이력": 120,
-                                        "가로폭이력": 260,
-                                        "최근날짜": 95,
-                                        "단가인상기준일": 105,
-                                        "적용인상률(%)": 95,
-                                        "레퍼런스단가": 95,
-                                        "최근단가": 70,
-                                        "출고횟수": 70,
-                                        "월평균_출고량": 95,
-                                        "월평균_매출": 95,
-                                        "총량_M2": 80,
-                                        "매출액": 105,
-                                        "담당자": 95,
-                                    },
-                                    selection_key="ps_cust_history_select",
-                                )
-                                st.caption("위 목록에서 거래처 행을 클릭하면 해당 거래처의 원자료(필터 적용됨과 동일한 구성)가 아래에 표시됩니다 — 탭 이동 없이 이력과 원자료를 한 화면에서 확인할 수 있습니다.")
+                            # 품목별로 위젯 key를 분리해 다중 블록에서 충돌하지 않도록 함
+                            _ps_key_suffix = f"{_ps_block_i}_{abs(hash(_ps_code)) % 100000}"
+                            _ps_cust_event = clean_and_safe_display(
+                                _ps_cust_df,
+                                pinned_cols=["거래처", "품목코드"],
+                                text_cols=["거래처", "품목코드", "점착제코드", "점착제명", "재단구분", "기준폭이력", "가로폭이력", "최근날짜", "단가인상기준일", "담당자"],
+                                height=calc_table_height(_ps_cust_df),
+                                column_width_overrides={
+                                    "거래처": 170,
+                                    "품목코드": 145,
+                                    "점착제코드": 95,
+                                    "점착제명": 120,
+                                    "재단구분": 90,
+                                    "기준폭이력": 120,
+                                    "가로폭이력": 260,
+                                    "최근날짜": 95,
+                                    "단가인상기준일": 105,
+                                    "적용인상률(%)": 95,
+                                    "레퍼런스단가": 95,
+                                    "최근단가": 70,
+                                    "출고횟수": 70,
+                                    "월평균_출고량": 95,
+                                    "월평균_매출": 95,
+                                    "총량_M2": 80,
+                                    "매출액": 105,
+                                    "담당자": 95,
+                                },
+                                selection_key=f"ps_cust_history_select_{_ps_key_suffix}",
+                            )
+                            st.caption("위 목록에서 거래처 행을 클릭하면 해당 거래처의 원자료(필터 적용됨과 동일한 구성)가 아래에 표시됩니다 — 탭 이동 없이 이력과 원자료를 한 화면에서 확인할 수 있습니다.")
 
-                                _ps_raw_rows = []
-                                if _ps_cust_event is not None:
+                            _ps_raw_rows = []
+                            if _ps_cust_event is not None:
+                                try:
+                                    _ps_payload = _ps_cust_event["selection"]
+                                except Exception:
+                                    _ps_payload = getattr(_ps_cust_event, "selection", None)
+                                if _ps_payload is not None:
                                     try:
-                                        _ps_payload = _ps_cust_event["selection"]
+                                        _ps_raw_rows = list(_ps_payload["rows"])
                                     except Exception:
-                                        _ps_payload = getattr(_ps_cust_event, "selection", None)
-                                    if _ps_payload is not None:
                                         try:
-                                            _ps_raw_rows = list(_ps_payload["rows"])
+                                            _ps_raw_rows = list(getattr(_ps_payload, "rows", []) or [])
                                         except Exception:
-                                            try:
-                                                _ps_raw_rows = list(getattr(_ps_payload, "rows", []) or [])
-                                            except Exception:
-                                                _ps_raw_rows = []
+                                            _ps_raw_rows = []
 
-                                if not _ps_raw_rows:
-                                    st.info("위 '거래처별 출고 이력'에서 거래처 행을 클릭하면 해당 거래처·품목·점착제의 원자료 전체(날짜 최신순)가 여기에 표시됩니다.")
+                            if not _ps_raw_rows:
+                                st.info("위 '거래처별 출고 이력'에서 거래처 행을 클릭하면 해당 거래처·품목·점착제의 원자료 전체(날짜 최신순)가 여기에 표시됩니다.")
+                            else:
+                                _ps_sel_row = _ps_cust_df.iloc[int(_ps_raw_rows[0])]
+                                _ps_raw_matched = _ps_src.copy()
+                                for _c in ["거래처", "품목코드", "점착제코드", "점착제명"]:
+                                    if _c in _ps_raw_matched.columns:
+                                        _left = _ps_raw_matched[_c].fillna("").astype(str).str.strip().replace({"nan": "", "None": "", "NaT": ""})
+                                        _rv = _ps_sel_row.get(_c)
+                                        _right = "" if pd.isna(_rv) else str(_rv).strip()
+                                        _ps_raw_matched = _ps_raw_matched[_left == _right]
+                                st.markdown("#### 🗂️ 원자료 보기 — 선택 거래처 (필터 적용됨)")
+                                if _ps_raw_matched.empty:
+                                    st.info("해당 조합의 원자료가 없습니다.")
                                 else:
-                                    _ps_sel_row = _ps_cust_df.iloc[int(_ps_raw_rows[0])]
-                                    _ps_raw_matched = _ps_src.copy()
-                                    for _c in ["거래처", "품목코드", "점착제코드", "점착제명"]:
-                                        if _c in _ps_raw_matched.columns:
-                                            _left = _ps_raw_matched[_c].fillna("").astype(str).str.strip().replace({"nan": "", "None": "", "NaT": ""})
-                                            _rv = _ps_sel_row.get(_c)
-                                            _right = "" if pd.isna(_rv) else str(_rv).strip()
-                                            _ps_raw_matched = _ps_raw_matched[_left == _right]
-                                    st.markdown("#### 🗂️ 원자료 보기 — 선택 거래처 (필터 적용됨)")
-                                    if _ps_raw_matched.empty:
-                                        st.info("해당 조합의 원자료가 없습니다.")
+                                    _ps_raw_priority_cols = [
+                                        "날짜", "거래처", "담당부서", "영업담당부서", "담당자", "재단구분",
+                                        "품목코드", "점착제코드", "점착제명", "기준폭", "가로폭(mm)", "길이(m)", "수량(M2)", "가로폭이력",
+                                        "단가(원/M2)", "금액(원)", "최근날짜", "최근단가", "비고"
+                                    ]
+                                    _ps_raw_cols = [c for c in _ps_raw_priority_cols if c in _ps_raw_matched.columns]
+                                    _ps_raw_cols += [c for c in _ps_raw_matched.columns if c not in _ps_raw_cols]
+                                    _ps_raw_display = _ps_raw_matched[_ps_raw_cols].copy()
+                                    if "날짜" in _ps_raw_display.columns:
+                                        _ps_raw_display = _ps_raw_display.sort_values("날짜", ascending=False)
+                                    _ps_raw_total = len(_ps_raw_display)
+                                    _ps_raw_qty = pd.to_numeric(_ps_raw_display["수량(M2)"], errors="coerce").sum() if "수량(M2)" in _ps_raw_display.columns else 0.0
+                                    _ps_raw_amt = pd.to_numeric(_ps_raw_display["금액(원)"], errors="coerce").sum() if "금액(원)" in _ps_raw_display.columns else 0.0
+                                    _ps_raw_cap = 5000
+                                    if _ps_raw_total > _ps_raw_cap:
+                                        st.caption(f"속도 최적화를 위해 상위 {_ps_raw_cap:,}행만 표시합니다 (원자료 탭과 동일 규칙). 전체 {_ps_raw_total:,}행은 CSV로 내려받을 수 있습니다.")
                                     else:
-                                        _ps_raw_priority_cols = [
-                                            "날짜", "거래처", "담당부서", "영업담당부서", "담당자", "재단구분",
-                                            "품목코드", "점착제코드", "점착제명", "기준폭", "가로폭(mm)", "길이(m)", "수량(M2)", "가로폭이력",
-                                            "단가(원/M2)", "금액(원)", "최근날짜", "최근단가", "비고"
-                                        ]
-                                        _ps_raw_cols = [c for c in _ps_raw_priority_cols if c in _ps_raw_matched.columns]
-                                        _ps_raw_cols += [c for c in _ps_raw_matched.columns if c not in _ps_raw_cols]
-                                        _ps_raw_display = _ps_raw_matched[_ps_raw_cols].copy()
-                                        if "날짜" in _ps_raw_display.columns:
-                                            _ps_raw_display = _ps_raw_display.sort_values("날짜", ascending=False)
-                                        _ps_raw_total = len(_ps_raw_display)
-                                        _ps_raw_qty = pd.to_numeric(_ps_raw_display["수량(M2)"], errors="coerce").sum() if "수량(M2)" in _ps_raw_display.columns else 0.0
-                                        _ps_raw_amt = pd.to_numeric(_ps_raw_display["금액(원)"], errors="coerce").sum() if "금액(원)" in _ps_raw_display.columns else 0.0
-                                        _ps_raw_cap = 5000
-                                        if _ps_raw_total > _ps_raw_cap:
-                                            st.caption(f"속도 최적화를 위해 상위 {_ps_raw_cap:,}행만 표시합니다 (원자료 탭과 동일 규칙). 전체 {_ps_raw_total:,}행은 CSV로 내려받을 수 있습니다.")
-                                        else:
-                                            st.caption(f"원자료 {_ps_raw_total:,}행 · 총수량 {_ps_raw_qty:,.1f}㎡ · 총금액 {int(round(_ps_raw_amt)):,}원")
-                                        st.download_button(
-                                            "📥 거래처 원자료 CSV 다운로드",
-                                            data=_ps_raw_display.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig"),
-                                            file_name="품목검색_거래처원자료.csv",
-                                            mime="text/csv",
-                                            key="download_ps_cust_raw_csv",
-                                        )
-                                        if _ps_raw_total > _ps_raw_cap:
-                                            _ps_raw_display = _ps_raw_display.head(_ps_raw_cap)
-                                        clean_and_safe_display(
-                                            _ps_raw_display,
-                                            pinned_cols=["거래처", "품목코드"],
-                                            text_cols=["거래처", "품목코드", "점착제코드", "점착제명", "재단구분", "가로폭이력", "최근날짜", "월", "비고", "담당부서", "영업담당부서", "담당자"],
-                                            height=calc_table_height(_ps_raw_display, min_rows=3, max_rows=18),
-                                            column_width_overrides={
-                                                "날짜": 95,
-                                                "거래처": 120,
-                                                "담당부서": 110,
-                                                "영업담당부서": 120,
-                                                "담당자": 95,
-                                                "재단구분": 90,
-                                                "품목코드": 145,
-                                                "점착제코드": 95,
-                                                "점착제명": 120,
-                                                "기준폭": 90,
-                                                "가로폭(mm)": 90,
-                                                "길이(m)": 90,
-                                                "가로폭이력": 220,
-                                                "수량(M2)": 90,
-                                                "단가(원/M2)": 95,
-                                                "금액(원)": 95,
-                                                "최근날짜": 95,
-                                                "최근단가": 85,
-                                                "비고": 220,
-                                            },
-                                        )
+                                        st.caption(f"원자료 {_ps_raw_total:,}행 · 총수량 {_ps_raw_qty:,.1f}㎡ · 총금액 {int(round(_ps_raw_amt)):,}원")
+                                    st.download_button(
+                                        "📥 거래처 원자료 CSV 다운로드",
+                                        data=_ps_raw_display.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig"),
+                                        file_name=f"품목검색_거래처원자료_{_ps_block_i}.csv",
+                                        mime="text/csv",
+                                        key=f"download_ps_cust_raw_csv_{_ps_key_suffix}",
+                                    )
+                                    if _ps_raw_total > _ps_raw_cap:
+                                        _ps_raw_display = _ps_raw_display.head(_ps_raw_cap)
+                                    clean_and_safe_display(
+                                        _ps_raw_display,
+                                        pinned_cols=["거래처", "품목코드"],
+                                        text_cols=["거래처", "품목코드", "점착제코드", "점착제명", "재단구분", "가로폭이력", "최근날짜", "월", "비고", "담당부서", "영업담당부서", "담당자"],
+                                        height=calc_table_height(_ps_raw_display, min_rows=3, max_rows=18),
+                                        column_width_overrides={
+                                            "날짜": 95,
+                                            "거래처": 120,
+                                            "담당부서": 110,
+                                            "영업담당부서": 120,
+                                            "담당자": 95,
+                                            "재단구분": 90,
+                                            "품목코드": 145,
+                                            "점착제코드": 95,
+                                            "점착제명": 120,
+                                            "기준폭": 90,
+                                            "가로폭(mm)": 90,
+                                            "길이(m)": 90,
+                                            "가로폭이력": 220,
+                                            "수량(M2)": 90,
+                                            "단가(원/M2)": 95,
+                                            "금액(원)": 95,
+                                            "최근날짜": 95,
+                                            "최근단가": 85,
+                                            "비고": 220,
+                                        },
+                                    )
+
 
 if active_main_tab == "🏷️ 견적 레퍼런스":
     if lazy_tabs_enabled and lazy_active_tab != "🏷️ 견적 레퍼런스":
