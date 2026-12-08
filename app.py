@@ -731,6 +731,7 @@ def clean_and_safe_display(
     text_cols=None,
     disabled_cols=None,
     column_width_overrides=None,
+    center_cols=None,
     selection_key=None,
     selection_mode="single-row",
 ):
@@ -744,6 +745,7 @@ def clean_and_safe_display(
     text_cols = set(str(c) for c in (text_cols or []))
     disabled_cols = disabled_cols if disabled_cols is not None else False
     column_width_overrides = column_width_overrides or {}
+    center_cols = set(str(c) for c in (center_cols or []))
 
     def _normalize_width(val):
         if val is None:
@@ -839,11 +841,27 @@ def clean_and_safe_display(
             if manual_width is not None:
                 width_value = manual_width
 
-            column_config[col] = st.column_config.TextColumn(
-                col,
-                width=width_value,
-                pinned=pinned,
-            )
+            if col in center_cols:
+                # 가운데 정렬 (구버전 Streamlit 미지원 시 TypeError → 기본 정렬 폴백)
+                try:
+                    column_config[col] = st.column_config.TextColumn(
+                        col,
+                        width=width_value,
+                        pinned=pinned,
+                        alignment="center",
+                    )
+                except TypeError:
+                    column_config[col] = st.column_config.TextColumn(
+                        col,
+                        width=width_value,
+                        pinned=pinned,
+                    )
+            else:
+                column_config[col] = st.column_config.TextColumn(
+                    col,
+                    width=width_value,
+                    pinned=pinned,
+                )
             continue
 
         if pd.api.types.is_numeric_dtype(display_df[col]):
@@ -6712,13 +6730,13 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                     text_cols=["거래처", "품목코드", "점착제코드", "점착제명", "재단구분", "기준폭이력", "가로폭이력", "최근날짜", "인상기준일", "담당자"],
                                     height=calc_table_height(_qc2_cust_df),
                                     column_width_overrides={
-                                        "거래처": 150,
+                                        "거래처": 170,
                                         "품목코드": 145,
                                         "점착제코드": 74,
                                         "점착제명": 52,
                                         "재단구분": 62,
                                         "기준폭이력": 52,
-                                        "가로폭이력": 66,
+                                        "가로폭이력": 150,
                                         "최근날짜": 72,
                                         "인상기준일": 70,
                                         "인상률(%)": 58,
@@ -6731,6 +6749,7 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                         "매출액": 88,
                                         "담당자": 54,
                                     },
+                                    center_cols=["점착제코드", "재단구분", "기준폭이력"],
                                     selection_key=f"qc2_cust_history_select_{_qc2_suffix}",
                                 )
                                 st.caption("위 목록에서 거래처 행을 클릭하면 해당 거래처의 원자료(필터 적용됨과 동일한 구성)가 아래에 표시됩니다 — 탭 이동 없이 이력과 원자료를 한 화면에서 확인할 수 있습니다.")
