@@ -550,6 +550,178 @@ def build_customer_history_table(q_input):
     return out.reset_index(drop=True)
 
 
+def build_similar_product_history_frame(q_scope, base_product_code, cost_lookup_df, rate_map=None, default_rule_date=None):
+    """[견적 레퍼런스(업체별)] 탭 전용: 기준 견적 품목과 원지(원지군)가 같은 유사품목(이형지/점착제 대체 포함)의
+    거래처×품목코드×재단구분 단위 출고이력 요약을 생성합니다.
+
+    - 기존 탭 로직에는 영향을 주지 않는 독립 함수 (탭 코드에서만 호출)
+    - 1행 = 거래처 × 품목코드 × 재단구분 (롤:사이즈/롤:평판 등 단가가 다른 재단구분만 행 분리)
+    - 레퍼런스단가는 apply_quote_price_adjustments와 동일 기준: 최근 출고일의 단가 1건,
+      최근 출고일이 단가인상기준일 이전이면 적용인상률을 반영 → 행당 단가 1개만 산출
+    - 원지/이형지 판별: BOM_제조원가(cost_lookup) 우선, 없으면 원지명 접두사 매칭으로 품목코드 분해
+    """
+    cols_out = [
+        "품목명(품목코드)", "거래처", "품목코드", "품목명(공식)", "이형지", "점착제코드", "매칭구분",
+        "재단구분", "기준폭", "길이(m)", "기준폭이력", "가로폭이력", "최근날짜", "최근단가",
+        "단가인상기준일", "적용인상률(%)", "레퍼런스단가", "출고횟수", "월평균_출고량", "월평균_매출", "담당자",
+    ]
+
+    def _empty():
+        return pd.DataFrame(columns=cols_out)
+
+    if q_scope is None or q_scope.empty:
+        return _empty()
+
+    df = q_scope.copy()
+    required_cols = {"날짜", "품목코드", "거래처", "수량(M2)", "금액(원)"}
+    if not required_cols.issubset(set(df.columns)):
+        return _empty()
+
+    df["날짜"] = pd.to_datetime(df["날짜"], errors="coerce")
+    df = df[df["날짜"].notna()].copy()
+    if df.empty:
+        return _empty()
+    df["월"] = df["날짜"].dt.strftime("%Y-%m")
+
+    for c in ["품목코드", "거래처", "점착제코드", "점착제명", "재단구분", "품목명(공식)"]:
+        if c not in df.columns:
+            df[c] = ""
+        df[c] = to_text_series(df[c], strip=True).astype(str).str.strip()
+    for c in ["기준폭", "가로폭(mm)", "길이(m)"]:
+        if c not in df.columns:
+            df[c] = np.nan
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    if "단가(원/M2)" in df.columns:
+        df["단가(원/M2)"] = pd.to_numeric(df["단가(원/M2)"], errors="coerce")
+        df = df[df["단가(원/M2)"].notna() & (df["단가(원/M2)"] > 0)].copy()
+    if df.empty:
+        return _empty()
+
+    base_code = str(base_product_code or "").strip()
+
+    # ── 품목코드 → (원지, 이형지) 판별: BOM 우선, 없으면 원지명 접두사 매칭 ──
+    cost_idx = {}
+    if cost_lookup_df is not None and not cost_lookup_df.empty and "품목코드" in cost_lookup_df.columns:
+        _cl = cost_lookup_df.copy()
+        _cl["품목코드"] = to_text_series(_cl["품목코드"], strip=True).astype(str).str.strip()
+        for _, r in _cl.iterrows():
+            cost_idx.setdefault(r["품목코드"], r)
+    paper_names = []
+    if cost_lookup_df is not None and not cost_lookup_df.empty and "원지" in cost_lookup_df.columns:
+        paper_names = sorted(
+            {str(v).strip() for v in cost_lookup_df["원지"].dropna().tolist()
+             if str(v).strip() and str(v).strip().lower() not in ("nan", "none")},
+            key=len, reverse=True,
+        )
+    base_cost = cost_idx.get(base_code)
+
+    def _split_code(code):
+        code = str(code or "").strip()
+        if code in cost_idx:
+            r = cost_idx[code]
+            return str(r.get("원지", "") or "").strip(), str(r.get("이형지", "") or "").strip()
+        family = code.split("/")[0].strip()
+        for pn in paper_names:
+            if pn and family.startswith(pn):
+                return pn, family[len(pn):].strip()
+        if base_cost is not None:
+            bp = str(base_cost.get("원지", "") or "").strip()
+            if bp and family.startswith(bp):
+                return bp, family[len(bp):].strip()
+        return (family[:4], family[4:].strip()) if len(family) > 4 else (family, "")
+
+    code_split = {c: _split_code(c) for c in df["품목코드"].unique()}
+    base_paper, base_liner = code_split.get(base_code, ("", ""))
+    base_adh_part = base_code.split("/")[-1].strip() if "/" in base_code else ""
+    if not base_paper:
+        return _empty()
+
+    sim = df[df["품목코드"].map(lambda c: code_split.get(c, ("", ""))[0]) == base_paper].copy()
+    if sim.empty:
+        return _empty()
+
+    def _match_label(code):
+        code = str(code or "").strip()
+        if code == base_code:
+            return "동일 사양(기준품목)"
+        liner = code_split.get(code, ("", ""))[1]
+        adh_part = code.split("/")[-1].strip() if "/" in code else ""
+        liner_diff = bool(base_liner) and liner != base_liner
+        adh_diff = bool(base_adh_part) and adh_part != base_adh_part
+        if liner_diff and adh_diff:
+            return "이형지+점착제 대체"
+        if liner_diff:
+            return "이형지 대체"
+        if adh_diff:
+            return "점착제 대체"
+        return "동일 사양"
+
+    # ── 그룹 집계: 거래처 × 품목코드 × 재단구분 ──
+    grp_cols = ["거래처", "품목코드", "재단구분"]
+    sim = sim.sort_values("날짜", kind="mergesort")
+    g = (
+        sim.groupby(grp_cols, dropna=False)
+        .agg(
+            출고횟수=("수량(M2)", "count"),
+            총량_M2=("수량(M2)", "sum"),
+            매출액=("금액(원)", "sum"),
+            개월수=("월", "nunique"),
+        )
+        .reset_index()
+    )
+    recent = (
+        sim.groupby(grp_cols, dropna=False, as_index=False)
+        .tail(1)[grp_cols + ["날짜", "단가(원/M2)", "기준폭", "길이(m)"]]
+        .rename(columns={"날짜": "최근날짜", "단가(원/M2)": "최근단가"})
+    )
+    g = g.merge(recent, on=grp_cols, how="left")
+    g["월평균_출고량"] = np.where(g["개월수"] > 0, g["총량_M2"] / g["개월수"], np.nan)
+    g["월평균_매출"] = np.where(g["개월수"] > 0, g["매출액"] / g["개월수"], np.nan)
+
+    # 기준폭이력 / 가로폭이력 (품목검색 탭과 동일 방식: 실제 출고값을 콤마로 나열)
+    _bw = build_group_history_frame(sim[sim["기준폭"].notna()], grp_cols, "기준폭", "기준폭이력")
+    _gw = build_group_history_frame(sim[sim["가로폭(mm)"].notna()], grp_cols, "가로폭(mm)", "가로폭이력")
+    if not _bw.empty:
+        g = g.merge(_bw, on=grp_cols, how="left")
+    else:
+        g["기준폭이력"] = ""
+    if not _gw.empty:
+        g = g.merge(_gw, on=grp_cols, how="left")
+    else:
+        g["가로폭이력"] = ""
+
+    # 메타 (품목명/점착제코드) + 매칭구분 + 담당자
+    meta = sim.sort_values("날짜", kind="mergesort").groupby(grp_cols, dropna=False, as_index=False).tail(1)[
+        grp_cols + ["품목명(공식)", "점착제코드", "점착제명"]
+    ]
+    g = g.merge(meta, on=grp_cols, how="left")
+    g["원지"] = g["품목코드"].map(lambda c: code_split.get(c, ("", ""))[0])
+    g["이형지"] = g["품목코드"].map(lambda c: code_split.get(c, ("", ""))[1])
+    g["매칭구분"] = g["품목코드"].map(_match_label)
+    _mgr_map = build_latest_manager_map(sim, on_cols=("품목코드", "거래처"))
+    if not _mgr_map.empty:
+        g = g.drop(columns=["담당자"], errors="ignore").merge(_mgr_map, on=["품목코드", "거래처"], how="left")
+    else:
+        g["담당자"] = ""
+    g["담당자"] = g["담당자"].fillna("")
+
+    # ── 레퍼런스단가 (행당 1개): 견적 레퍼런스 탭과 동일한 인상 반영 기준 ──
+    rule_codes = set(sim["품목코드"].unique().tolist()) | ({base_code} if base_code else set())
+    rules_df = build_sheet_rate_rules(rule_codes, rate_map or {}, default_rule_date)
+    g = apply_quote_price_adjustments(g, rules_df, default_date=default_rule_date, target_product_code=base_code)
+
+    g["최근날짜"] = pd.to_datetime(g["최근날짜"], errors="coerce").dt.strftime("%Y-%m-%d").fillna("")
+    g["품목명(품목코드)"] = np.where(
+        g["품목명(공식)"].str.strip() != "",
+        g["품목명(공식)"] + "(" + g["품목코드"] + ")",
+        g["품목코드"],
+    )
+
+    ordered_cols = [c for c in cols_out if c in g.columns]
+    g = g[ordered_cols].sort_values(["거래처", "품목코드", "재단구분"], kind="mergesort")
+    return g.reset_index(drop=True)
+
+
 def clean_and_safe_display(
     df,
     height=None,
@@ -5236,6 +5408,7 @@ lazy_tab_labels = [
     "📦 품목별 검색",
     "🔎 품목 검색",
     "🏷️ 견적 레퍼런스",
+    "🧭 견적 레퍼런스(업체별)",
     "🔄 제품 대체 전환",
     "💰 품목별 수익성",
     "🏢 업체별 수익성 시뮬레이션",
@@ -6455,6 +6628,224 @@ if active_main_tab == "🏷️ 견적 레퍼런스":
                     mime="text/csv",
                 )
 
+
+if active_main_tab == "🧭 견적 레퍼런스(업체별)":
+    if lazy_tabs_enabled and lazy_active_tab != "🧭 견적 레퍼런스(업체별)":
+        st.caption("고속 모드에서 이 탭은 선택 시 계산합니다.")
+    else:
+        st.subheader("🧭 견적 레퍼런스(업체별) — 신규 견적 품목 전환 근거")
+        st.caption(
+            "견적 품목은 해당 업체에 출고 이력이 없는 신규 품목입니다. 견적 진행업체를 선택하면 "
+            "① 그 업체에 현재 출고 중인 유사 제품(원지 동일 · 이형지/점착제 대체) 군 현황과 "
+            "② 예상 월평균 출고량 규모가 유사한 업체의 레퍼런스단가로 권장 견적단가를 산출하고, "
+            "③ 마지막 표에서 전체 업체 단가를 비교할 수 있습니다. 기존 탭의 데이터·로직에는 영향을 주지 않습니다."
+        )
+
+        if not filters_ready:
+            st.info(filter_wait_message)
+        else:
+            qc_scope = q.copy()
+            if "단가(원/M2)" in qc_scope.columns:
+                qc_scope = qc_scope[qc_scope["단가(원/M2)"].notna() & (qc_scope["단가(원/M2)"] > 0)]
+            for col in ["품목코드", "품목명(공식)"]:
+                if col in qc_scope.columns:
+                    qc_scope = qc_scope[~qc_scope[col].astype(str).str.contains("샘플", case=False, na=False)]
+
+            if qc_scope.empty:
+                st.warning("조건에 맞는 데이터가 없습니다.")
+            else:
+                qc_prod_options = sorted(
+                    qc_scope["품목코드"].dropna().astype(str).str.strip().replace("", np.nan).dropna().unique().tolist()
+                )
+                qc_cust_options = sorted(
+                    qc_scope["거래처"].dropna().astype(str).str.strip().replace("", np.nan).dropna().unique().tolist()
+                )
+                if not qc_prod_options or not qc_cust_options:
+                    st.warning("선택 가능한 품목코드 또는 거래처가 없습니다.")
+                else:
+                    default_rule_date = pd.Timestamp("2026-04-15")
+
+                    # ── 0) 견적 조건 선택 ──
+                    st.markdown("#### 0) 견적 조건 선택")
+                    st.caption("기준 견적 품목은 견적 진행업체에 출고 이력이 없는 신규 견적 품목 기준으로 선택합니다.")
+                    _qc_c1, _qc_c2 = st.columns(2)
+                    with _qc_c1:
+                        qc_base_product = st.selectbox("기준 견적 품목코드 (신규 견적)", qc_prod_options, key="qc_base_product")
+                    with _qc_c2:
+                        qc_customer = st.selectbox("견적 진행업체", qc_cust_options, key="qc_customer")
+
+                    # ── 1) 기준 견적 품목 & 원가 카드 (품목검색 탭과 동일 서식) ──
+                    st.markdown("---")
+                    st.markdown("#### 1) 기준 견적 품목 & 원가 카드 (BOM_제조원가 연동)")
+                    st.caption("품목검색 탭의 원가카드와 동일한 서식입니다. 이형지원가가 권장 견적단가 산출의 기준입니다.")
+                    if "품목코드" in cost_lookup.columns:
+                        _qc_cost_row_df = cost_lookup[cost_lookup["품목코드"].astype(str).str.strip() == str(qc_base_product).strip()]
+                    else:
+                        _qc_cost_row_df = pd.DataFrame()
+                    _qc_cost_info = _qc_cost_row_df.iloc[0] if not _qc_cost_row_df.empty else None
+                    render_product_cost_card(qc_base_product, _qc_cost_info)
+
+                    # ── 유사품목 이력 (전체 거래처, 거래처×품목×재단구분 단위) ──
+                    sim_df = build_similar_product_history_frame(qc_scope, qc_base_product, cost_lookup, item_rate_map, default_rule_date)
+
+                    if sim_df.empty:
+                        st.info("기준 품목과 원지(원지군)가 같은 유사품목 출고이력이 없습니다. 기간 필터를 넓혀 보세요.")
+                    else:
+                        _cand_all = sim_df[sim_df["품목코드"].astype(str) != str(qc_base_product).strip()].copy()
+
+                        # ── 1-1) 견적 예상 규모 & 레퍼런스 업체 선정 ──
+                        st.markdown("#### 1-1) 견적 예상 규모 & 레퍼런스 업체 선정")
+                        st.caption(
+                            "참고 레퍼런스단가는 견적 진행업체의 품목이 아닌, 예상 월평균 출고량 규모가 유사한 업체의 유사품목 단가입니다. "
+                            "(규모가 다른 업체는 단가 수준이 달라 왜곡될 수 있음)"
+                        )
+                        _ref_row = None
+                        _ref_price = np.nan
+                        _liner_diff = np.nan
+                        _rec_price = np.nan
+                        if _cand_all.empty:
+                            st.info("레퍼런스로 활용할 유사품목(기준품목 제외) 데이터가 없습니다.")
+                        else:
+                            _cand_all["월평균_출고량"] = pd.to_numeric(_cand_all["월평균_출고량"], errors="coerce")
+                            _cand_all["_label"] = _cand_all.apply(
+                                lambda r: f"{r['거래처']} · {r['품목코드']} · {r['재단구분']} ({r['월평균_출고량']:,.0f}㎡/월)", axis=1
+                            )
+                            _qty_arr = _cand_all["월평균_출고량"].to_numpy(dtype=float)
+                            _qty_arr = _qty_arr[np.isfinite(_qty_arr) & (_qty_arr > 0)]
+                            _default_qty = round(float(np.nanmedian(_qty_arr)), 1) if len(_qty_arr) else 0.0
+                            expected_qty = st.number_input(
+                                "견적 예상 월평균 출고량 (㎡/월)",
+                                min_value=0.0,
+                                value=float(_default_qty),
+                                step=10.0,
+                                key=f"qc_expected_qty_{qc_base_product}",
+                            )
+                            _cand_all["_diff"] = (_cand_all["월평균_출고량"].fillna(0.0) - float(expected_qty)).abs()
+                            _cand_all = _cand_all.sort_values("_diff", kind="mergesort").reset_index(drop=True)
+                            _sel_label = st.selectbox(
+                                "레퍼런스 선정 업체 (규모 유사 자동 선정 — 필요 시 변경)",
+                                options=_cand_all["_label"].tolist(),
+                                index=0,
+                                key=f"qc_ref_pick_{qc_base_product}",
+                            )
+                            _ref_row = _cand_all[_cand_all["_label"] == _sel_label].iloc[0]
+
+                            _base_liner_cost = np.nan
+                            if _qc_cost_info is not None:
+                                try:
+                                    _base_liner_cost = float(_qc_cost_info.get("이형지원가", np.nan))
+                                except (TypeError, ValueError):
+                                    _base_liner_cost = np.nan
+                            if "품목코드" in cost_lookup.columns:
+                                _ref_cost_df = cost_lookup[cost_lookup["품목코드"].astype(str).str.strip() == str(_ref_row["품목코드"]).strip()]
+                            else:
+                                _ref_cost_df = pd.DataFrame()
+                            _ref_liner_cost = np.nan
+                            if not _ref_cost_df.empty:
+                                try:
+                                    _ref_liner_cost = float(_ref_cost_df.iloc[0].get("이형지원가", np.nan))
+                                except (TypeError, ValueError):
+                                    _ref_liner_cost = np.nan
+                            if pd.notna(_base_liner_cost) and pd.notna(_ref_liner_cost):
+                                _liner_diff = _base_liner_cost - _ref_liner_cost
+                            _ref_price = pd.to_numeric(pd.Series([_ref_row.get("레퍼런스단가")]), errors="coerce").iloc[0]
+                            if pd.notna(_ref_price):
+                                _rec_price = _ref_price + _liner_diff if pd.notna(_liner_diff) else _ref_price
+
+                            _k1, _k2, _k3, _k4, _k5 = st.columns(5)
+                            _k1.metric("견적 예상 월평균 출고량", f"{float(expected_qty):,.0f} ㎡/월")
+                            _k2.metric(
+                                "레퍼런스 선정 업체",
+                                str(_ref_row["거래처"]),
+                                help=f"{_ref_row['품목코드']} · {_ref_row['재단구분']} · 월평균 {_ref_row['월평균_출고량']:,.0f}㎡ — 예상 규모와 가장 유사",
+                            )
+                            _k3.metric(
+                                "참고 유사품목 레퍼런스단가",
+                                f"{_ref_price:,.0f} 원/㎡" if pd.notna(_ref_price) else "-",
+                                help=f"{_ref_row['품목코드']} · 최근날짜 {_ref_row['최근날짜']} · 적용인상률 {_ref_row['적용인상률(%)']}%",
+                            )
+                            _k4.metric(
+                                "이형지 차액 (기준 − 참고품목)",
+                                f"{_liner_diff:+,.1f} 원/㎡" if pd.notna(_liner_diff) else "원가데이터 없음",
+                                help=f"기준 이형지원가 {_base_liner_cost if pd.notna(_base_liner_cost) else '-'} − 참고품목 이형지원가 {_ref_liner_cost if pd.notna(_ref_liner_cost) else '-'}",
+                            )
+                            _k5.metric(
+                                "권장 견적단가",
+                                f"{_rec_price:,.0f} 원/㎡ 이하" if pd.notna(_rec_price) else "-",
+                                help="권장 견적단가 = 참고 레퍼런스단가 + (기준품목 이형지원가 − 참고품목 이형지원가)",
+                            )
+
+                        # ── 2) 유사 품목 군 분석 (견적 진행업체의 유사제품 출고이력) ──
+                        st.markdown("---")
+                        st.markdown("#### 2) 유사 품목 군 분석 — 견적 진행업체의 유사제품 출고이력")
+                        st.caption(
+                            "견적 진행업체에 현재 출고 중인 유사 제품(원지 동일 · 이형지/점착제 대체 품목)의 현황을 군으로 구분해 보여줍니다. "
+                            "가로폭은 가로폭이력으로 표시하며, 단가는 행(품목×재단구분)당 레퍼런스단가 1개만 표시합니다 "
+                            "(최근 출고일이 단가인상기준일 이전이면 적용인상률 반영)."
+                        )
+                        _cust_rows = sim_df[sim_df["거래처"].astype(str) == str(qc_customer).strip()].copy()
+                        if _cust_rows.empty:
+                            st.info(f"선택한 견적 진행업체({qc_customer})에는 유사품목 출고이력이 없습니다. 다른 업체를 선택하거나 기간을 넓혀 보세요.")
+                        else:
+                            _grp_order = ["이형지 대체", "점착제 대체", "이형지+점착제 대체", "동일 사양", "동일 사양(기준품목)"]
+                            _grp_desc = {
+                                "이형지 대체": "기준품목과 원지·점착제 동일, 이형지만 상이 → 이형지 차액만 반영해 참고단가로 견적 가능",
+                                "점착제 대체": "점착제 등급 상이 — 원가 차액 별도 확인 필요",
+                                "이형지+점착제 대체": "이형지·점착제 모두 상이 — 차액 합산 비교",
+                                "동일 사양": "기준품목과 동일 사양 출고 이력 → 단가 직접 참고 가능",
+                                "동일 사양(기준품목)": "기준품목 자체의 출고 이력",
+                            }
+                            _sim_detail_cols = [
+                                "품목명(품목코드)", "이형지", "점착제코드", "매칭구분", "재단구분", "기준폭", "길이(m)",
+                                "출고횟수", "가로폭이력", "최근날짜", "레퍼런스단가", "월평균_출고량", "월평균_매출",
+                            ]
+                            _sim_detail_cols = [c for c in _sim_detail_cols if c in _cust_rows.columns]
+                            _gi = 0
+                            for _label in _grp_order:
+                                _sub = _cust_rows[_cust_rows["매칭구분"] == _label]
+                                if _sub.empty:
+                                    continue
+                                _gi += 1
+                                _desc = _grp_desc.get(_label, "")
+                                _head = f"**▣ 군 {_gi} — {_label}**"
+                                if _desc:
+                                    _head += f"  \n<span style='font-size:0.82rem;color:#5b6675'>{_desc}</span>"
+                                st.markdown(_head, unsafe_allow_html=True)
+                                st.dataframe(
+                                    _sub[_sim_detail_cols],
+                                    use_container_width=True,
+                                    hide_index=True,
+                                    height=calc_table_height(_sub),
+                                )
+
+                        # ── 3) 전체 업체 단가 비교 (품목검색 탭 거래처별 출고이력과 동일 형식) ──
+                        st.markdown("---")
+                        st.markdown("#### 3) 전체 업체 단가 비교 — 거래처별 출고이력 (품목검색 탭과 동일 형식)")
+                        st.caption(
+                            "유사품목 군에 해당하는 모든 거래처의 출고이력을 한 표에 나열해 다른 업체의 단가와 비교합니다. "
+                            "컬럼 구성·계산식은 품목검색 탭의 거래처별 출고이력과 동일합니다 (1행 = 거래처×품목×재단구분)."
+                        )
+                        _cmp = sim_df.copy()
+                        _cmp.insert(0, "구분", np.where(_cmp["거래처"].astype(str) == str(qc_customer).strip(), "★ 견적진행업체", ""))
+                        _cmp_cols = [
+                            "구분", "거래처", "품목코드", "점착제코드", "재단구분", "기준폭이력", "가로폭이력",
+                            "최근날짜", "단가인상기준일", "적용인상률(%)", "레퍼런스단가", "최근단가", "출고횟수",
+                            "월평균_출고량", "월평균_매출", "담당자",
+                        ]
+                        _cmp_cols = [c for c in _cmp_cols if c in _cmp.columns]
+                        _cmp = _cmp.sort_values(["거래처", "품목코드", "재단구분"], kind="mergesort")
+                        st.dataframe(_cmp[_cmp_cols], use_container_width=True, hide_index=True, height=calc_table_height(_cmp, max_rows=18))
+
+                        # ── 4) 참고 계산식 ──
+                        st.markdown("#### 4) 참고 계산식")
+                        st.caption(
+                            "레퍼런스 업체 선정 = 견적 예상 월평균 출고량과 규모가 가장 유사한 업체의 유사품목 행 (드롭다운으로 변경 가능)  \n"
+                            "레퍼런스단가(행당 1개) = 최근 출고일의 단가 1건 — 최근 출고일이 단가인상기준일(2026-04-15) 이전이면 "
+                            "최근단가 × (1 + 적용인상률) 반영, 이후면 최근단가 그대로 (견적 레퍼런스 탭과 동일 기준)  \n"
+                            "행 구분 = 품목 × 재단구분 (롤:사이즈 / 롤:평판 등 단가가 다른 재단구분만 행 분리)  \n"
+                            "월평균수량 = 총출고량(㎡) ÷ 출고개월수 · 월평균금액 = 총매출액(원) ÷ 출고개월수  \n"
+                            "권장견적단가 = 선정 업체의 레퍼런스단가 + (기준품목 이형지원가 − 참고품목 이형지원가)"
+                        )
 
 if active_main_tab == "🔄 제품 대체 전환":
     if lazy_tabs_enabled and lazy_active_tab != "🔄 제품 대체 전환":
