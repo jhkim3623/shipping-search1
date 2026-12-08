@@ -1499,7 +1499,7 @@ def add_year_month_axis(fig, x_dates):
     return fig
 
 
-def apply_mobile_friendly_line_layout(fig, x_dates, y_title="판매금액(원)", height=380):
+def apply_mobile_friendly_line_layout(fig, x_dates, y_title="판매금액(원)", height=380, y_values=None):
     x_dates = pd.to_datetime(pd.Series(x_dates), errors="coerce").dropna().sort_values()
     fig.update_traces(cliponaxis=False)
 
@@ -1509,6 +1509,30 @@ def apply_mobile_friendly_line_layout(fig, x_dates, y_title="판매금액(원)",
     else:
         x_min = None
         x_max = None
+
+    # y축 범위를 데이터 기반으로 명시 계산 — 단일점/빈 데이터에서 0·음수로 뭉개지는 것 방지
+    _y_vals = []
+    if y_values is not None:
+        _y_vals = [float(v) for v in pd.to_numeric(pd.Series(list(y_values)), errors="coerce").dropna().tolist()]
+    if not _y_vals:
+        for _tr in fig.data:
+            try:
+                _y_vals += [float(v) for v in (getattr(_tr, "y", None) or []) if v is not None and pd.notna(v)]
+            except Exception:
+                continue
+    if _y_vals:
+        _y_min, _y_max = float(min(_y_vals)), float(max(_y_vals))
+        if _y_min == _y_max:
+            _pad = max(1.0, abs(_y_min) * 0.3)
+            _y_min, _y_max = _y_min - _pad, _y_max + _pad
+        else:
+            _pad = (_y_max - _y_min) * 0.12
+            _y_min, _y_max = _y_min - _pad, _y_max + _pad
+        if _y_min > 0:
+            _y_min = 0.0  # 매출은 음수가 없으므로 0부터 시작 (3번째 사진처럼 0 기준 눈금)
+        _y_range = [_y_min, _y_max]
+    else:
+        _y_range = None
 
     fig.update_layout(
         height=height,
@@ -1520,7 +1544,7 @@ def apply_mobile_friendly_line_layout(fig, x_dates, y_title="판매금액(원)",
             range=[x_min, x_max] if x_min is not None and x_max is not None else None,
             fixedrange=False
         ),
-        yaxis=dict(automargin=True),
+        yaxis=dict(automargin=True, range=_y_range, tickformat=","),
     )
     return add_year_month_axis(fig, x_dates)
 
@@ -6889,7 +6913,31 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                     if (pd.notna(_qc2_mfg_map.get(c, np.nan)) and pd.notna(_qc2_base_mfg))
                                     else np.nan
                                 )
-                                _qc2_sim["원가차이(원/㎡)"] = _qc2_sim["원가차이(원/㎡)"].map(lambda v: _qc2_fmt_int(v, signed=True))
+                                _qc2_liner_detail = _qc2_sim.apply(
+                                    lambda r: f"이형지: {r['이형지']}"
+                                    if str(r.get("매칭구분", "")) in ("이형지 대체", "이형지+점착제 대체")
+                                    else "",
+                                    axis=1,
+                                )
+                                _qc2_adh_detail = _qc2_sim.apply(
+                                    lambda r: f"점착제: {r['점착제코드']}"
+                                    if str(r.get("매칭구분", "")) in ("점착제 대체", "이형지+점착제 대체")
+                                    else "",
+                                    axis=1,
+                                )
+                                _qc2_sim["원가차이_상세"] = [
+                                    " · ".join([x for x in (a, b) if x])
+                                    for a, b in zip(_qc2_liner_detail, _qc2_adh_detail)
+                                ]
+                                _qc2_sim["원가차이(원/㎡)"] = _qc2_sim.apply(
+                                    lambda r: (
+                                        f"{_qc2_fmt_int(r['원가차이(원/㎡)'], signed=True)}"
+                                        + (f"  <span style='font-size:0.72rem;color:#8b95a5'>({r['원가차이_상세']})</span>" if r["원가차이_상세"] else "")
+                                        if pd.notna(r["원가차이(원/㎡)"]) and str(r["원가차이(원/㎡)"]).strip() != ""
+                                        else ""
+                                    ),
+                                    axis=1,
+                                )
                                 _qc2_sim["레퍼런스단가"] = _qc2_sim["레퍼런스단가"].map(lambda v: _qc2_fmt_int(v))
                                 _qc2_sim["월평균_출고량"] = _qc2_sim["월평균_출고량"].map(lambda v: _qc2_fmt_int(v))
                                 _qc2_sim["월평균_매출"] = _qc2_sim["월평균_매출"].map(lambda v: _qc2_fmt_int(v))
@@ -6930,20 +6978,20 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                         text_cols=[c for c in _qc2_sim_cols if c not in _qc2_right_align_cols],
                                         height=calc_table_height(_qc2_sub),
                                         column_width_overrides={
-                                            "품목명(품목코드)": 180,
-                                            "이형지": 100,
-                                            "점착제코드": 95,
-                                            "매칭구분": 135,
-                                            "원가차이(원/㎡)": 110,
-                                            "재단구분": 90,
-                                            "기준폭": 85,
-                                            "길이(m)": 75,
-                                            "출고횟수": 85,
-                                            "가로폭이력": 240,
-                                            "최근날짜": 95,
-                                            "레퍼런스단가": 110,
-                                            "월평균_출고량": 120,
-                                            "월평균_매출": 120,
+                                            "품목명(품목코드)": 170,
+                                            "이형지": 78,
+                                            "점착제코드": 72,
+                                            "매칭구분": 108,
+                                            "원가차이(원/㎡)": 88,
+                                            "재단구분": 76,
+                                            "기준폭": 62,
+                                            "길이(m)": 58,
+                                            "출고횟수": 62,
+                                            "가로폭이력": 150,
+                                            "최근날짜": 80,
+                                            "레퍼런스단가": 84,
+                                            "월평균_출고량": 84,
+                                            "월평균_매출": 88,
                                         },
                                     )
                                 st.caption("원가차이(원/㎡) = 해당 품목 BOM 제조원가Ⅰ − 기준품목 BOM 제조원가Ⅰ (BOM 데이터가 없는 품목은 빈칸)")
@@ -7027,9 +7075,9 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                             textfont=dict(size=10, color="#1f77b4"),
                                             hovertemplate="월: %{x|%Y-%m}<br>매출: %{y:,.0f}원<br>만원단위: %{text}<extra></extra>",
                                         ))
-                                        if len(_qc2_cmonthly) >= 2:
+                                        if len(_qc2_cmonthly) >= 2 and _qc2_cmonthly["금액(원)"].notna().any():
                                             _qc2_xn = np.arange(len(_qc2_cmonthly))
-                                            _qc2_yn = _qc2_cmonthly["금액(원)"].values.astype(float)
+                                            _qc2_yn = pd.to_numeric(_qc2_cmonthly["금액(원)"], errors="coerce").fillna(0).values.astype(float)
                                             _qc2_coef = np.polyfit(_qc2_xn, _qc2_yn, 1)
                                             _qc2_fig_total.add_trace(go.Scatter(
                                                 x=_qc2_cmonthly["날짜축"],
@@ -7044,6 +7092,7 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                             _qc2_cmonthly["날짜축"],
                                             y_title="매출액(원)",
                                             height=430,
+                                            y_values=pd.to_numeric(_qc2_cmonthly["금액(원)"], errors="coerce"),
                                         )
                                         _qc2_fig_total.update_layout(title="업체 전체 월별 매출 추이", hovermode="x unified")
                                         render_plotly_chart(_qc2_fig_total, use_container_width=True, key=f"qc2_total_{_qc2_suffix}")
@@ -7090,8 +7139,9 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                                 _qc2_imonthly["품목표시"].astype(str).isin(_qc2_top_items)
                                             ].copy()
                                             if not _qc2_top_month.empty:
-                                                if "금액(원)" not in _qc2_top_month.columns:
-                                                    _qc2_top_month["금액(원)"] = 0
+                                                if "매출액" not in _qc2_top_month.columns:
+                                                    _qc2_top_month["매출액"] = pd.to_numeric(_qc2_top_month.get("금액(원)", 0), errors="coerce").fillna(0)
+                                                _qc2_top_month["매출액"] = pd.to_numeric(_qc2_top_month["매출액"], errors="coerce").fillna(0)
                                                 _qc2_axis = build_month_axis_frame(_qc2_months)
                                                 _qc2_fig_top = go.Figure()
                                                 for _qc2_item_name in _qc2_top_items:
@@ -7113,6 +7163,7 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                                     _qc2_axis["날짜축"],
                                                     y_title="매출액(원)",
                                                     height=460,
+                                                    y_values=_qc2_top_month["매출액"],
                                                 )
                                                 _qc2_fig_top.update_layout(
                                                     title="매출 주도 상위 품목 월별 매출 추이 (Top 7)",
