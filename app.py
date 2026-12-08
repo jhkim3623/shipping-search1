@@ -6932,18 +6932,17 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                 _qc2_sim["원가차이(원/㎡)"] = _qc2_sim.apply(
                                     lambda r: (
                                         f"{_qc2_fmt_int(r['원가차이(원/㎡)'], signed=True)}"
-                                        + (f"  <span style='font-size:0.72rem;color:#8b95a5'>({r['원가차이_상세']})</span>" if r["원가차이_상세"] else "")
-                                        if pd.notna(r["원가차이(원/㎡)"]) and str(r["원가차이(원/㎡)"]).strip() != ""
+                                        + (f" ({r['원가차이_상세']})" if r["원가차이_상세"] else "")
+                                        if pd.notna(r["원가차이(원/㎡)"])
                                         else ""
                                     ),
                                     axis=1,
                                 )
-                                _qc2_sim["레퍼런스단가"] = _qc2_sim["레퍼런스단가"].map(lambda v: _qc2_fmt_int(v))
-                                _qc2_sim["월평균_출고량"] = _qc2_sim["월평균_출고량"].map(lambda v: _qc2_fmt_int(v))
-                                _qc2_sim["월평균_매출"] = _qc2_sim["월평균_매출"].map(lambda v: _qc2_fmt_int(v))
-                                _qc2_sim["기준폭"] = _qc2_sim["기준폭"].map(lambda v: _qc2_fmt_int(v))
-                                _qc2_sim["길이(m)"] = _qc2_sim["길이(m)"].map(lambda v: _qc2_fmt_int(v))
-                                _qc2_sim["출고횟수"] = _qc2_sim["출고횟수"].map(lambda v: _qc2_fmt_int(v))
+                                # 수치컬럼은 원본 숫자 유지 → clean_and_safe_display의 NumberColumn 경로가
+                                # 오른쪽 정렬 + 천단위 콤마 포맷(%,.0f)을 자동 적용 (3번째 사진과 동일 정렬)
+                                for _qc2_numcol in ["레퍼런스단가", "월평균_출고량", "월평균_매출", "기준폭", "길이(m)", "출고횟수"]:
+                                    if _qc2_numcol in _qc2_sim.columns:
+                                        _qc2_sim[_qc2_numcol] = pd.to_numeric(_qc2_sim[_qc2_numcol], errors="coerce")
                                 _qc2_grp_order = ["이형지 대체", "점착제 대체", "이형지+점착제 대체", "동일 사양(기준품목)"]
                                 _qc2_grp_desc = {
                                     "이형지 대체": "기준품목과 원지·점착제 동일, 이형지만 상이 → 이형지 차액만 반영해 참고단가로 견적 가능",
@@ -6998,10 +6997,13 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
 
                             # ── 5) 매출분석 자료 & 업체별 상세 분석 (거래처별 매출 분석 탭과 동일) ──
                             st.markdown("#### 5) 매출분석 자료 & 업체별 상세 분석 (거래처별 매출 분석 탭과 동일)")
+                            _qc2_summary = pd.DataFrame()
+                            _qc2_cmonthly = pd.DataFrame()
+                            _qc2_isummary = pd.DataFrame()
+                            _qc2_imonthly = pd.DataFrame()
+                            _qc2_months = []
                             if not _qc2_customer:
                                 st.info("위 [3) 견적 진행업체 선택]에서 업체를 선택하면 매출분석 자료가 표시됩니다.")
-                            elif _qc2_src.empty:
-                                st.info("선택 업체의 출고 데이터가 없습니다.")
                             else:
                                 # 매출분석 자료는 거래처별 매출 분석 탭과 동일하게 '선택 업체의 전체 품목 매출' 기준
                                 # (기준 품목 출고이력이 없는 신규 견적 진행업체도 전체 매출 데이터로 분석)
@@ -7060,24 +7062,26 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                     if _qc2_cmonthly.empty:
                                         st.info("월별 매출 추이 데이터가 없습니다.")
                                     else:
-                                        if "금액(원)" not in _qc2_cmonthly.columns:
-                                            _qc2_cmonthly["금액(원)"] = 0
+                                        # build_customer_sales_analysis가 반환하는 customer_monthly의 매출 컬럼명은 '매출액'
+                                        if "매출액" not in _qc2_cmonthly.columns:
+                                            _qc2_cmonthly["매출액"] = pd.to_numeric(_qc2_cmonthly.get("금액(원)", 0), errors="coerce").fillna(0)
+                                        _qc2_cmonthly["매출액"] = pd.to_numeric(_qc2_cmonthly["매출액"], errors="coerce").fillna(0)
                                         _qc2_fig_total = go.Figure()
                                         _qc2_fig_total.add_trace(go.Scatter(
                                             x=_qc2_cmonthly["날짜축"],
-                                            y=_qc2_cmonthly["금액(원)"],
+                                            y=_qc2_cmonthly["매출액"],
                                             mode="lines+markers+text",
                                             name="월별 총매출",
                                             line=dict(color="#1f77b4", width=3),
                                             marker=dict(size=8),
-                                            text=[sales_to_manwon_label(v) for v in _qc2_cmonthly["금액(원)"]],
+                                            text=[sales_to_manwon_label(v) for v in _qc2_cmonthly["매출액"]],
                                             textposition="top center",
                                             textfont=dict(size=10, color="#1f77b4"),
                                             hovertemplate="월: %{x|%Y-%m}<br>매출: %{y:,.0f}원<br>만원단위: %{text}<extra></extra>",
                                         ))
-                                        if len(_qc2_cmonthly) >= 2 and _qc2_cmonthly["금액(원)"].notna().any():
+                                        if len(_qc2_cmonthly) >= 2 and _qc2_cmonthly["매출액"].notna().any():
                                             _qc2_xn = np.arange(len(_qc2_cmonthly))
-                                            _qc2_yn = pd.to_numeric(_qc2_cmonthly["금액(원)"], errors="coerce").fillna(0).values.astype(float)
+                                            _qc2_yn = _qc2_cmonthly["매출액"].values.astype(float)
                                             _qc2_coef = np.polyfit(_qc2_xn, _qc2_yn, 1)
                                             _qc2_fig_total.add_trace(go.Scatter(
                                                 x=_qc2_cmonthly["날짜축"],
@@ -7092,7 +7096,7 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                             _qc2_cmonthly["날짜축"],
                                             y_title="매출액(원)",
                                             height=430,
-                                            y_values=pd.to_numeric(_qc2_cmonthly["금액(원)"], errors="coerce"),
+                                            y_values=_qc2_cmonthly["매출액"],
                                         )
                                         _qc2_fig_total.update_layout(title="업체 전체 월별 매출 추이", hovermode="x unified")
                                         render_plotly_chart(_qc2_fig_total, use_container_width=True, key=f"qc2_total_{_qc2_suffix}")
