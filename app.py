@@ -5428,24 +5428,22 @@ if sdate is not None and edate is not None:
 st.sidebar.markdown("---")
 st.sidebar.caption("💡 견적 레퍼런스: 품목코드·점착제코드·기간 필터 위주로 사용하세요.")
 lazy_tab_labels = [
-    "👥 거래처별 검색",
-    "📦 품목별 검색",
     "🔎 품목 검색",
-    "🏷️ 견적 레퍼런스",
     "🧭 견적 레퍼런스(업체별)",
-    "🔄 제품 대체 전환",
-    "💰 품목별 수익성",
-    "🏢 업체별 수익성 시뮬레이션",
-    "🧾 원자재 원가 조회",
-    "📉 매출 하락 분석",
-    "📈 매출 상승 분석",
     "📊 거래처별 매출 분석",
     "📊 거래처통합분석",
+    "🧾 원자재 원가 조회",
+    "🔄 제품 대체 전환",
+    "🏷️ 견적 레퍼런스",
+    "💰 품목별 수익성",
+    "🏢 업체별 수익성 시뮬레이션",
+    "📉 매출 하락 분석",
+    "📈 매출 상승 분석",
     "📉 매출 감소 품목 분석",
     "📈 매출 증가 품목 분석",
     "🗂️ 원자료",
 ]
-default_nav_tab = "👥 거래처별 검색"
+default_nav_tab = "🔎 품목 검색"
 
 
 def _sync_from_sidebar_tab():
@@ -5528,560 +5526,6 @@ with st.sidebar.expander("시스템 정보 (버전 확인)", expanded=False):
 with st.sidebar.expander("데이터 파일 관리", expanded=False):
     uploaded = st.file_uploader("엑셀 파일 업로드", type=["xlsx"], key="sidebar_data_uploader")
     st.caption("업로드 시 해당 파일을 우선 사용하고, 미업로드 시 기본 data.xlsx를 사용합니다.")
-
-if active_main_tab == "👥 거래처별 검색":
-    if lazy_tabs_enabled and lazy_active_tab != "👥 거래처별 검색":
-        st.caption("고속 모드에서 이 탭은 선택 시 계산합니다.")
-    else:
-            st.subheader("거래처별 → 품목별 출고 이력/최근 단가/가로폭")
-            if not filters_ready:
-                st.info(filter_wait_message)
-            elif q.empty:
-                st.warning("조건에 맞는 데이터가 없습니다.")
-            else:
-                q1 = q.copy()
-                if "날짜" in q1.columns:
-                    q1["월"] = pd.to_datetime(q1["날짜"], errors="coerce").dt.strftime("%Y-%m")
-                else:
-                    q1["월"] = ""
-
-                for c in ["거래처", "품목코드", "점착제코드", "점착제명", "재단구분"]:
-                    if c in q1.columns:
-                        q1[c] = to_text_series(q1[c])
-
-                key_cols = [c for c in ["거래처", "품목코드", "점착제코드", "점착제명"] if c in q1.columns]
-                history_group_cols = [c for c in ["거래처", "품목코드"] if c in q1.columns]
-
-                latest_info = build_filtered_recent_snapshot(
-                    q1,
-                    key_cols,
-                    include_width_history=True,
-                    width_group_cols=history_group_cols,
-                )
-                cut_history = build_group_history_frame(q1, history_group_cols, "재단구분", "재단구분")
-                base_width_history = build_group_history_frame(q1, history_group_cols, "기준폭", "기준폭이력")
-
-                g = (
-                    q1.groupby(key_cols, dropna=False)
-                    .agg(
-                        출고횟수=("수량(M2)", "count"),
-                        총량_M2=("수량(M2)", "sum"),
-                        매출액=("금액(원)", "sum"),
-                        개월수=("월", "nunique"),
-                    )
-                    .reset_index()
-                )
-                g = g.merge(latest_info, on=key_cols, how="left")
-                g["월평균_출고량"] = np.where(g["개월수"] > 0, g["총량_M2"] / g["개월수"], np.nan)
-                g["월평균_매출"] = np.where(g["개월수"] > 0, g["매출액"] / g["개월수"], np.nan)
-                if not cut_history.empty:
-                    g = g.merge(cut_history, on=history_group_cols, how="left")
-                if not base_width_history.empty:
-                    g = g.merge(base_width_history, on=history_group_cols, how="left")
-
-                g["가중평균단가"] = np.where(g["총량_M2"] > 0, (g["매출액"] / g["총량_M2"]).round(0), 0)
-
-                # 마지막 컬럼: 가중평균단가 대신 담당자 (해당 거래처·품목·점착제의 가장 최근 출고 담당자)
-                _mgr_map_cust = build_latest_manager_map(q1, on_cols=tuple(key_cols))
-                if not _mgr_map_cust.empty:
-                    g = g.drop(columns=["담당자"], errors="ignore").merge(_mgr_map_cust, on=key_cols, how="left")
-                else:
-                    g["담당자"] = ""
-                g["담당자"] = g["담당자"].fillna("")
-
-                ordered_cols = [
-                    "거래처", "품목코드", "점착제코드", "점착제명", "재단구분", "기준폭이력", "가로폭이력",
-                    "최근날짜", "최근단가", "출고횟수", "월평균_출고량", "월평균_매출",
-                    "총량_M2", "매출액", "담당자"
-                ]
-                ordered_cols = [c for c in ordered_cols if c in g.columns]
-                sc = [c for c in ["거래처", "품목코드"] if c in g.columns]
-
-                tab1_df = g[ordered_cols].sort_values(sc) if sc else g[ordered_cols]
-
-                clean_and_safe_display(
-                    tab1_df,
-                    pinned_cols=["거래처", "품목코드"],
-                    text_cols=["거래처", "품목코드", "점착제코드", "점착제명", "재단구분", "기준폭이력", "가로폭이력", "최근날짜", "담당자"],
-                    height=calc_table_height(tab1_df),
-                    column_width_overrides={
-                        "거래처": 170,
-                        "품목코드": 145,
-                        "점착제코드": 95,
-                        "점착제명": 120,
-                        "재단구분": 90,
-                        "기준폭이력": 120,
-                        "가로폭이력": 260,
-                        "최근날짜": 95,
-                        "최근단가": 70,
-                        "출고횟수": 70,
-                        "월평균_출고량": 95,
-                        "월평균_매출": 95,
-                        "총량_M2": 80,
-                        "매출액": 105,
-                        "담당자": 95,
-                    },
-                )
-
-if active_main_tab == "📦 품목별 검색":
-    if lazy_tabs_enabled and lazy_active_tab != "📦 품목별 검색":
-        st.caption("고속 모드에서 이 탭은 선택 시 계산합니다.")
-    else:
-            st.subheader("품목별 → 거래처별 출고 이력/총량/단가/매출")
-            if not filters_ready:
-                st.info(filter_wait_message)
-            elif q.empty:
-                st.warning("조건에 맞는 데이터가 없습니다.")
-            else:
-                q2 = q.copy()
-                if "날짜" in q2.columns:
-                    q2["월"] = pd.to_datetime(q2["날짜"], errors="coerce").dt.strftime("%Y-%m")
-                else:
-                    q2["월"] = ""
-
-                for c in ["거래처", "품목코드"]:
-                    if c in q2.columns:
-                        q2[c] = to_text_series(q2[c])
-
-                key_cols = [c for c in ["품목코드", "거래처"] if c in q2.columns]
-                latest_info = build_filtered_recent_snapshot(q2, key_cols, include_width_history=False)
-
-                g2 = (
-                    q2.groupby(key_cols, dropna=False)
-                    .agg(
-                        출고횟수=("수량(M2)", "count"),
-                        총량_M2=("수량(M2)", "sum"),
-                        매출액=("금액(원)", "sum"),
-                        개월수=("월", "nunique"),
-                    )
-                    .reset_index()
-                )
-                g2 = g2.merge(latest_info, on=key_cols, how="left")
-                g2["월평균_출고량"] = np.where(g2["개월수"] > 0, g2["총량_M2"] / g2["개월수"], np.nan)
-                g2["월평균_매출"] = np.where(g2["개월수"] > 0, g2["매출액"] / g2["개월수"], np.nan)
-
-                g2["가중평균단가"] = np.where(g2["총량_M2"] > 0, (g2["매출액"] / g2["총량_M2"]).round(0), 0)
-
-                ordered_cols = [
-                    "품목코드", "거래처", "최근날짜", "최근단가", "출고횟수",
-                    "월평균_출고량", "월평균_매출", "총량_M2", "매출액", "가중평균단가"
-                ]
-                ordered_cols = [c for c in ordered_cols if c in g2.columns]
-                sc = [c for c in ["품목코드", "거래처"] if c in g2.columns]
-
-                clean_and_safe_display(
-                    g2[ordered_cols].sort_values(sc) if sc else g2[ordered_cols],
-                    pinned_cols=["품목코드", "거래처"],
-                    text_cols=["품목코드", "거래처", "최근날짜"],
-                    height=None,
-                    column_width_overrides={
-                        "품목코드": 145,
-                        "거래처": 145,
-                        "최근날짜": 95,
-                        "최근단가": 75,
-                        "출고횟수": 70,
-                        "월평균_출고량": 100,
-                        "월평균_매출": 105,
-                        "총량_M2": 90,
-                        "매출액": 110,
-                        "가중평균단가": 100,
-                    },
-                )
-
-if active_main_tab == "🔎 품목 검색":
-    if lazy_tabs_enabled and lazy_active_tab != "🔎 품목 검색":
-        st.caption("고속 모드에서 이 탭은 선택 시 계산합니다.")
-    else:
-            st.subheader("🔎 품목 검색 — 시작일 ~ 종료일 데이터 기준")
-
-            q_recent = q_quote_scope.copy()
-            if dept_col and sel_dept:
-                q_recent = q_recent[q_recent[dept_col].astype(str).str.strip().isin(sel_dept)]
-            if manager_col and sel_manager:
-                q_recent = q_recent[q_recent[manager_col].astype(str).str.strip().isin(sel_manager)]
-            if sel_cust and "거래처" in q_recent.columns:
-                q_recent = q_recent[q_recent["거래처"].astype(str).isin(sel_cust)]
-            if sel_prod and "품목코드" in q_recent.columns:
-                q_recent = q_recent[q_recent["품목코드"].astype(str).isin(sel_prod)]
-            if sel_adh and "점착제코드" in q_recent.columns:
-                q_recent = q_recent[q_recent["점착제코드"].astype(str).isin(sel_adh)]
-
-            # ── 조회 기간: 고정 '최근 6개월' 대신 사이드바의 시작일/종료일을 그대로 사용 ──
-            period_start_dt = pd.to_datetime(start_ts, errors="coerce") if start_ts is not None else pd.NaT
-            period_end_dt = pd.to_datetime(end_ts, errors="coerce") if end_ts is not None else pd.NaT
-            if pd.isna(period_end_dt) and "날짜" in q_recent.columns:
-                period_end_dt = pd.to_datetime(q_recent["날짜"], errors="coerce").max()
-            if pd.isna(period_start_dt) and "날짜" in q_recent.columns:
-                period_start_dt = pd.to_datetime(q_recent["날짜"], errors="coerce").min()
-            if "날짜" in q_recent.columns and (pd.notna(period_start_dt) or pd.notna(period_end_dt)):
-                recent_dates = pd.to_datetime(q_recent["날짜"], errors="coerce")
-                _from_dt = period_start_dt if pd.notna(period_start_dt) else recent_dates.min()
-                _to_dt = period_end_dt if pd.notna(period_end_dt) else recent_dates.max()
-                q_recent = q_recent[
-                    recent_dates.between(pd.Timestamp(_from_dt), pd.Timestamp(_to_dt), inclusive="both")
-                ]
-
-            if "단가(원/M2)" in q_recent.columns:
-                q_recent = q_recent[q_recent["단가(원/M2)"].notna() & (q_recent["단가(원/M2)"] > 0)]
-
-            for col in ["품목코드", "품목명(공식)"]:
-                if col in q_recent.columns:
-                    q_recent = q_recent[~q_recent[col].astype(str).str.contains("샘플", case=False, na=False)]
-
-            filter_cols = st.columns(5)
-            facestock_kw = filter_cols[0].text_input("원지", key="product_search_facestock", placeholder="예: 모조")
-            facestock_spec_kw = filter_cols[1].text_input("원지(평량/두께)", key="product_search_facestock_spec", placeholder="예: 80")
-            liner_kw = filter_cols[2].text_input("이형지", key="product_search_liner", placeholder="예: 백그")
-            liner_spec_kw = filter_cols[3].text_input("이형지(평량/두께)", key="product_search_liner_spec", placeholder="예: 100")
-            adhesive_kw = filter_cols[4].text_input("점착제", key="product_search_adhesive", placeholder="예: 270")
-
-            if not filters_ready:
-                st.info(filter_wait_message)
-            elif q_recent.empty:
-                st.warning("시작일 ~ 종료일 조건에 맞는 데이터가 없습니다.")
-            else:
-                bom_lookup = build_product_bom_lookup(tuple(sorted(q_recent["품목코드"].dropna().astype(str).unique().tolist())))
-                q_recent_search = q_recent.merge(bom_lookup, on="품목코드", how="left") if not bom_lookup.empty else q_recent.copy()
-
-                search_rules = [
-                    ("_원지검색", facestock_kw),
-                    ("_원지사양검색", facestock_spec_kw),
-                    ("_이형지검색", liner_kw),
-                    ("_이형지사양검색", liner_spec_kw),
-                    ("_점착제검색", adhesive_kw),
-                ]
-                for col_name, keyword in search_rules:
-                    normalized_kw = normalize_product_search_text(keyword)
-                    if normalized_kw:
-                        if col_name not in q_recent_search.columns:
-                            q_recent_search[col_name] = ""
-                        q_recent_search = q_recent_search[
-                            to_text_series(q_recent_search[col_name]).str.contains(normalized_kw, case=False, na=False)
-                        ]
-
-                period_label = "기간 정보 없음"
-                if pd.notna(period_start_dt) and pd.notna(period_end_dt):
-                    period_label = f"{pd.Timestamp(period_start_dt).strftime('%Y-%m-%d')} ~ {pd.Timestamp(period_end_dt).strftime('%Y-%m-%d')}"
-                st.caption(f"조회 기간(시작일 ~ 종료일): {period_label} · 조회건수: {len(q_recent_search):,}건")
-
-                if q_recent_search.empty:
-                    st.info("입력한 BOM 조건과 일치하는 품목이 없습니다.")
-                else:
-                    recent_overview, _, _, _ = build_quote_reference(q_recent_search)
-                    # ── 기준폭이력 오른쪽에 표시할 제조원가Ⅰ 금액(BOM_제조원가 연동) 결합 ──
-                    #    값이 없으면 빈칸으로 두어(0원 아님) 오해하지 않도록 문자열로 포맷합니다.
-                    if (
-                        not recent_overview.empty
-                        and cost_lookup is not None
-                        and not cost_lookup.empty
-                        and "제조원가Ⅰ(㎡)" in cost_lookup.columns
-                    ):
-                        _ps_cost = cost_lookup[["품목코드", "제조원가Ⅰ(㎡)"]].copy()
-                        _ps_cost["품목코드"] = to_text_series(_ps_cost["품목코드"], strip=True)
-                        _ps_cost = _ps_cost.drop_duplicates(subset=["품목코드"], keep="first")
-                        recent_overview["품목코드"] = to_text_series(recent_overview["품목코드"], strip=True)
-                        recent_overview = recent_overview.merge(_ps_cost, on="품목코드", how="left")
-                    if "제조원가Ⅰ(㎡)" not in recent_overview.columns:
-                        recent_overview["제조원가Ⅰ(㎡)"] = np.nan
-                    recent_overview["제조원가Ⅰ"] = recent_overview["제조원가Ⅰ(㎡)"].apply(
-                        lambda v: _fmt_value(v, 1)
-                    )
-                    overview_cols = [
-                        "품목코드", "점착제코드", "재단구분", "기준폭이력", "가로폭이력", "제조원가Ⅰ", "최저단가최근날짜", "최저단가", "최고단가최근날짜", "최고단가", "거래처수",
-                        "총출고횟수", "월평균_출고량", "월평균_매출", "총량_M2", "총매출액"
-                    ]
-                    overview_cols = [c for c in overview_cols if c in recent_overview.columns]
-                    product_search_view = recent_overview[overview_cols].copy() if overview_cols else pd.DataFrame()
-                    if not product_search_view.empty:
-                        product_search_view = product_search_view.rename(columns={
-                            "최저단가최근날짜": "일자(低)",
-                            "최고단가최근날짜": "일자(高)",
-                        })
-
-                    if not product_search_view.empty:
-                        sort_cols = [c for c in ["품목코드", "점착제코드", "일자(低)", "일자(高)"] if c in product_search_view.columns]
-                        if sort_cols:
-                            product_search_view = product_search_view.sort_values(sort_cols, kind="mergesort").reset_index(drop=True)
-
-                    product_search_table_height = calc_table_height(
-                        product_search_view,
-                        min_rows=6,
-                        max_rows=14,
-                    )
-
-                    product_search_event = clean_and_safe_display(
-                        product_search_view,
-                        height=product_search_table_height,
-                        pinned_cols=["품목코드"],
-                        text_cols=["품목코드", "점착제코드", "재단구분", "기준폭이력", "가로폭이력", "제조원가Ⅰ", "일자(低)", "일자(高)"],
-                        column_width_overrides={
-                            "품목코드": 165,
-                            "점착제코드": 90,
-                            "재단구분": 90,
-                            "기준폭이력": 120,
-                            "가로폭이력": 260,
-                            "제조원가Ⅰ": 88,
-                            "일자(低)": 95,
-                            "최저단가": 70,
-                            "일자(高)": 95,
-                            "최고단가": 70,
-                            "거래처수": 70,
-                            "총출고횟수": 85,
-                            "월평균_출고량": 95,
-                            "월평균_매출": 95,
-                            "총량_M2": 85,
-                            "총매출액": 110,
-                        },
-                        selection_key="product_search_row_select",
-                        selection_mode="multi-row",
-                    )
-
-                    # ── 신규: 선택 품목 거래처별 분석 ──
-                    #    원가 카드는 '드롭다운으로 1개 선택' / 거래처별 출고 이력은 '선택 품목별 블록 순차 표시'
-                    _ps_sel_rows = []
-                    if product_search_event is not None:
-                        try:
-                            _ps_sel = product_search_event["selection"]
-                        except Exception:
-                            _ps_sel = getattr(product_search_event, "selection", None)
-                        if _ps_sel is not None:
-                            try:
-                                _ps_sel_rows = list(_ps_sel["rows"])
-                            except Exception:
-                                try:
-                                    _ps_sel_rows = list(_ps_sel.rows)
-                                except Exception:
-                                    _ps_sel_rows = []
-
-                    # 체크박스 다중 선택 → 품목코드 목록(표 순서 유지 · 중복 제거)
-                    _ps_selected_codes = []
-                    for _ps_r in _ps_sel_rows:
-                        try:
-                            _ps_ri = int(_ps_r)
-                        except Exception:
-                            continue
-                        if 0 <= _ps_ri < len(product_search_view):
-                            _ps_code = str(product_search_view.iloc[_ps_ri]["품목코드"])
-                            if _ps_code not in _ps_selected_codes:
-                                _ps_selected_codes.append(_ps_code)
-
-                    if _ps_selected_codes:
-                        st.markdown("---")
-                        _ps_multi = len(_ps_selected_codes) > 1
-                        _ps_rule_date = pd.Timestamp("2026-04-15")
-
-                        if _ps_multi:
-                            st.markdown(f"#### 선택 품목 거래처별 분석 — {len(_ps_selected_codes)}개 품목")
-                            st.caption("원가 카드는 아래 드롭다운에서 고른 품목 1개만 표시하고, 거래처별 출고 이력은 선택한 품목 전체를 순서대로 블록으로 쌓아 보여줍니다.")
-                            st.caption("선택 품목: " + " · ".join(_ps_selected_codes))
-
-                            # ── 원가 카드: 드롭다운으로 1개 품목 선택 ──
-                            _ps_cost_pick_key = "product_search_cost_card_pick"
-                            if st.session_state.get(_ps_cost_pick_key) not in _ps_selected_codes:
-                                st.session_state[_ps_cost_pick_key] = _ps_selected_codes[0]
-                            _ps_cost_pick = str(st.selectbox(
-                                "원가 카드로 확인할 품목 (1개 선택)",
-                                options=_ps_selected_codes,
-                                key=_ps_cost_pick_key,
-                                help="원가 카드는 한 번에 1개 품목만 표시합니다. 이력 표는 선택 품목 전체가 아래에 순서대로 표시됩니다.",
-                            ))
-                            _ps_cost_row = (
-                                cost_lookup[cost_lookup["품목코드"].astype(str) == _ps_cost_pick].copy()
-                                if (cost_lookup is not None and not cost_lookup.empty and "품목코드" in cost_lookup.columns)
-                                else pd.DataFrame()
-                            )
-                            _ps_cost_info = _ps_cost_row.iloc[0] if not _ps_cost_row.empty else pd.Series(dtype=object)
-                            render_product_cost_card(
-                                _ps_cost_pick,
-                                _ps_cost_info,
-                                heading="##### 원가 카드 (BOM_제조원가 연동)",
-                                caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다. (위 드롭다운에서 고른 1개 품목)",
-                            )
-                            st.markdown(f"###### 거래처별 출고 이력 — 선택 품목 {len(_ps_selected_codes)}개 순차 표시")
-                        else:
-                            _ps_single_code = str(_ps_selected_codes[0])
-                            st.markdown(f"#### 선택 품목 거래처별 분석 — {_ps_single_code}")
-                            st.caption("👥 거래처별 검색 탭과 동일한 표를, 선택한 품목 1개만 계산해 탭 이동 없이 바로 보여줍니다. (고속 모드 원칙 유지 · 리스트에서 다른 품목을 클릭하면 이 표만 교체됩니다)")
-                            _ps_cost_row = (
-                                cost_lookup[cost_lookup["품목코드"].astype(str) == _ps_single_code].copy()
-                                if (cost_lookup is not None and not cost_lookup.empty and "품목코드" in cost_lookup.columns)
-                                else pd.DataFrame()
-                            )
-                            _ps_cost_info = _ps_cost_row.iloc[0] if not _ps_cost_row.empty else pd.Series(dtype=object)
-                            render_product_cost_card(
-                                _ps_single_code,
-                                _ps_cost_info,
-                                heading="##### 원가 카드 (BOM_제조원가 연동)",
-                                caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다.",
-                            )
-                            st.markdown("###### 거래처별 출고 이력")
-
-                        # ── 거래처별 출고 이력: 선택 품목별 블록 순차 표시 ──
-                        _ps_block_total = len(_ps_selected_codes)
-                        for _ps_block_i, _ps_code in enumerate(_ps_selected_codes, start=1):
-                            _ps_code = str(_ps_code)
-                            if _ps_block_total > 1:
-                                if _ps_block_i > 1:
-                                    st.markdown("---")
-                                st.markdown(f"### {_ps_block_i} / {_ps_block_total} · 품목 {_ps_code}")
-                                st.caption("👥 거래처별 검색 탭과 동일한 표를 이 품목 1개만 계산해 보여줍니다. (아래에서 행을 클릭하면 해당 거래처 원자료가 표시됩니다)")
-
-                            _ps_src = q[q["품목코드"].astype(str) == _ps_code].copy() if "품목코드" in q.columns else pd.DataFrame()
-                            _ps_cust_df = build_customer_history_table(_ps_src)
-
-                            # 견적 레퍼런스 탭과 동일 사양: 기본 인상기준일 2026-04-15 + 품목현황 시트 인상률,
-                            # 최근날짜가 기준일 이전이면 레퍼런스단가 = 최근단가 × (1 + 인상률)
-                            if not _ps_cust_df.empty and "최근날짜" in _ps_cust_df.columns and "최근단가" in _ps_cust_df.columns:
-                                _ps_rule_df = build_default_quote_price_rules(default_date=_ps_rule_date, target_product_code=_ps_code)
-                                _ps_rate_hit = lookup_item_increase_rate(_ps_code, item_rate_map)
-                                if _ps_rate_hit is not None:
-                                    _ps_rule_df["인상률(%)"] = float(_ps_rate_hit["rate"])
-                                _ps_adj = apply_quote_price_adjustments(
-                                    _ps_cust_df,
-                                    rules_df=_ps_rule_df,
-                                    default_date=_ps_rule_date,
-                                    target_product_code=_ps_code,
-                                )
-                                _ps_cust_df = _ps_cust_df.copy()
-                                for _c in ["단가인상기준일", "적용인상률(%)", "레퍼런스단가"]:
-                                    _ps_cust_df[_c] = _ps_adj[_c].values
-                                _ps_cols = list(_ps_cust_df.columns)
-                                _ps_new = ["단가인상기준일", "적용인상률(%)", "레퍼런스단가"]
-                                _ps_base = [c for c in _ps_cols if c not in _ps_new]
-                                _ps_pos = _ps_base.index("최근날짜") + 1
-                                _ps_cust_df = _ps_cust_df[_ps_base[:_ps_pos] + _ps_new + _ps_base[_ps_pos:]]
-                                if _ps_rate_hit is not None:
-                                    st.caption(f"💹 단가 인상 반영: 기준일 2026-04-15 · 품목현황 인상률 {float(_ps_rate_hit['rate']):,.2f}% — 최근날짜가 기준일 이전인 거래처만 레퍼런스단가에 반영됩니다. (견적 레퍼런스 탭과 동일 기준)")
-                                else:
-                                    st.caption("ℹ️ 품목현황 시트에서 이 품목의 인상률을 찾지 못해 적용인상률 0.00% (레퍼런스단가 = 최근단가)로 표시합니다.")
-
-                            if _ps_cust_df.empty:
-                                st.info(f"'{_ps_code}' 품목이 현재 사이드바 필터(품목코드·점착제코드) 결과에 포함되지 않습니다. 사이드바 필터를 조정하거나 '초기화' 후 다시 시도해 주세요.")
-                                continue
-
-                            _ps_n_cust = _ps_cust_df["거래처"].nunique() if "거래처" in _ps_cust_df.columns else 0
-                            if start_ts is not None and end_ts is not None:
-                                _ps_period_txt = f"{start_ts.strftime('%Y-%m-%d')} ~ {end_ts.strftime('%Y-%m-%d')}"
-                            else:
-                                _ps_period_txt = "적용된 필터 기간"
-                            st.caption(f"적용 기간: {_ps_period_txt} · 거래처 {_ps_n_cust}개 · {len(_ps_cust_df):,}행")
-
-                            # 품목별로 위젯 key를 분리해 다중 블록에서 충돌하지 않도록 함
-                            _ps_key_suffix = f"{_ps_block_i}_{abs(hash(_ps_code)) % 100000}"
-                            _ps_cust_event = clean_and_safe_display(
-                                _ps_cust_df,
-                                pinned_cols=["거래처", "품목코드"],
-                                text_cols=["거래처", "품목코드", "점착제코드", "점착제명", "재단구분", "기준폭이력", "가로폭이력", "최근날짜", "단가인상기준일", "담당자"],
-                                height=calc_table_height(_ps_cust_df),
-                                column_width_overrides={
-                                    "거래처": 170,
-                                    "품목코드": 145,
-                                    "점착제코드": 95,
-                                    "점착제명": 120,
-                                    "재단구분": 90,
-                                    "기준폭이력": 120,
-                                    "가로폭이력": 260,
-                                    "최근날짜": 95,
-                                    "단가인상기준일": 105,
-                                    "적용인상률(%)": 95,
-                                    "레퍼런스단가": 95,
-                                    "최근단가": 70,
-                                    "출고횟수": 70,
-                                    "월평균_출고량": 95,
-                                    "월평균_매출": 95,
-                                    "총량_M2": 80,
-                                    "매출액": 105,
-                                    "담당자": 95,
-                                },
-                                selection_key=f"ps_cust_history_select_{_ps_key_suffix}",
-                            )
-                            st.caption("위 목록에서 거래처 행을 클릭하면 해당 거래처의 원자료(필터 적용됨과 동일한 구성)가 아래에 표시됩니다 — 탭 이동 없이 이력과 원자료를 한 화면에서 확인할 수 있습니다.")
-
-                            _ps_raw_rows = []
-                            if _ps_cust_event is not None:
-                                try:
-                                    _ps_payload = _ps_cust_event["selection"]
-                                except Exception:
-                                    _ps_payload = getattr(_ps_cust_event, "selection", None)
-                                if _ps_payload is not None:
-                                    try:
-                                        _ps_raw_rows = list(_ps_payload["rows"])
-                                    except Exception:
-                                        try:
-                                            _ps_raw_rows = list(getattr(_ps_payload, "rows", []) or [])
-                                        except Exception:
-                                            _ps_raw_rows = []
-
-                            if not _ps_raw_rows:
-                                st.info("위 '거래처별 출고 이력'에서 거래처 행을 클릭하면 해당 거래처·품목·점착제의 원자료 전체(날짜 최신순)가 여기에 표시됩니다.")
-                            else:
-                                _ps_sel_row = _ps_cust_df.iloc[int(_ps_raw_rows[0])]
-                                _ps_raw_matched = _ps_src.copy()
-                                for _c in ["거래처", "품목코드", "점착제코드", "점착제명"]:
-                                    if _c in _ps_raw_matched.columns:
-                                        _left = _ps_raw_matched[_c].fillna("").astype(str).str.strip().replace({"nan": "", "None": "", "NaT": ""})
-                                        _rv = _ps_sel_row.get(_c)
-                                        _right = "" if pd.isna(_rv) else str(_rv).strip()
-                                        _ps_raw_matched = _ps_raw_matched[_left == _right]
-                                st.markdown("#### 🗂️ 원자료 보기 — 선택 거래처 (필터 적용됨)")
-                                if _ps_raw_matched.empty:
-                                    st.info("해당 조합의 원자료가 없습니다.")
-                                else:
-                                    _ps_raw_priority_cols = [
-                                        "날짜", "거래처", "담당부서", "영업담당부서", "담당자", "재단구분",
-                                        "품목코드", "점착제코드", "점착제명", "기준폭", "가로폭(mm)", "길이(m)", "수량(M2)", "가로폭이력",
-                                        "단가(원/M2)", "금액(원)", "최근날짜", "최근단가", "비고"
-                                    ]
-                                    _ps_raw_cols = [c for c in _ps_raw_priority_cols if c in _ps_raw_matched.columns]
-                                    _ps_raw_cols += [c for c in _ps_raw_matched.columns if c not in _ps_raw_cols]
-                                    _ps_raw_display = _ps_raw_matched[_ps_raw_cols].copy()
-                                    if "날짜" in _ps_raw_display.columns:
-                                        _ps_raw_display = _ps_raw_display.sort_values("날짜", ascending=False)
-                                    _ps_raw_total = len(_ps_raw_display)
-                                    _ps_raw_qty = pd.to_numeric(_ps_raw_display["수량(M2)"], errors="coerce").sum() if "수량(M2)" in _ps_raw_display.columns else 0.0
-                                    _ps_raw_amt = pd.to_numeric(_ps_raw_display["금액(원)"], errors="coerce").sum() if "금액(원)" in _ps_raw_display.columns else 0.0
-                                    _ps_raw_cap = 5000
-                                    if _ps_raw_total > _ps_raw_cap:
-                                        st.caption(f"속도 최적화를 위해 상위 {_ps_raw_cap:,}행만 표시합니다 (원자료 탭과 동일 규칙). 전체 {_ps_raw_total:,}행은 CSV로 내려받을 수 있습니다.")
-                                    else:
-                                        st.caption(f"원자료 {_ps_raw_total:,}행 · 총수량 {_ps_raw_qty:,.1f}㎡ · 총금액 {int(round(_ps_raw_amt)):,}원")
-                                    st.download_button(
-                                        "📥 거래처 원자료 CSV 다운로드",
-                                        data=_ps_raw_display.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig"),
-                                        file_name=f"품목검색_거래처원자료_{_ps_block_i}.csv",
-                                        mime="text/csv",
-                                        key=f"download_ps_cust_raw_csv_{_ps_key_suffix}",
-                                    )
-                                    if _ps_raw_total > _ps_raw_cap:
-                                        _ps_raw_display = _ps_raw_display.head(_ps_raw_cap)
-                                    clean_and_safe_display(
-                                        _ps_raw_display,
-                                        pinned_cols=["거래처", "품목코드"],
-                                        text_cols=["거래처", "품목코드", "점착제코드", "점착제명", "재단구분", "가로폭이력", "최근날짜", "월", "비고", "담당부서", "영업담당부서", "담당자"],
-                                        height=calc_table_height(_ps_raw_display, min_rows=3, max_rows=18),
-                                        column_width_overrides={
-                                            "날짜": 95,
-                                            "거래처": 120,
-                                            "담당부서": 110,
-                                            "영업담당부서": 120,
-                                            "담당자": 95,
-                                            "재단구분": 90,
-                                            "품목코드": 145,
-                                            "점착제코드": 95,
-                                            "점착제명": 120,
-                                            "기준폭": 90,
-                                            "가로폭(mm)": 90,
-                                            "길이(m)": 90,
-                                            "가로폭이력": 220,
-                                            "수량(M2)": 90,
-                                            "단가(원/M2)": 95,
-                                            "금액(원)": 95,
-                                            "최근날짜": 95,
-                                            "최근단가": 85,
-                                            "비고": 220,
-                                        },
-                                    )
-
 
 if active_main_tab == "🏷️ 견적 레퍼런스":
     if lazy_tabs_enabled and lazy_active_tab != "🏷️ 견적 레퍼런스":
@@ -6843,6 +6287,31 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                             ))
 
                         _qc2_block_total = len(_qc2_selected_codes)
+                        # ── 2) 원가 카드 (공통): 다중 선택 시 드롭다운으로 1개 품목만 표시 (품목검색 탭과 동일) ──
+                        if _qc2_block_total > 1:
+                            st.markdown("#### 2) 원가 카드 (BOM_제조원가 연동 — 드롭다운에서 1개 선택)")
+                            st.caption("원가 카드는 아래 드롭다운에서 고른 품목 1개만 표시하고, 견적 진행업체 선택·유사품목군 분석·매출분석·거래처별 출고 이력은 선택한 품목 전체를 순서대로 블록으로 보여줍니다.")
+                            st.caption("선택 품목: " + " · ".join(_qc2_selected_codes))
+                            _qc2_cost_pick_key = "qc2_cost_card_pick"
+                            if st.session_state.get(_qc2_cost_pick_key) not in _qc2_selected_codes:
+                                st.session_state[_qc2_cost_pick_key] = _qc2_selected_codes[0]
+                            _qc2_cost_pick = str(st.selectbox(
+                                "원가 카드로 확인할 품목 (1개 선택)",
+                                options=_qc2_selected_codes,
+                                key=_qc2_cost_pick_key,
+                                help="원가 카드는 한 번에 1개 품목만 표시합니다. 아래 블록의 분석·이력 표는 선택 품목 전체가 순서대로 표시됩니다.",
+                            ))
+                            _qc2_cost_row_df = (
+                                cost_lookup[cost_lookup["품목코드"].astype(str) == _qc2_cost_pick].copy()
+                                if (cost_lookup is not None and not cost_lookup.empty and "품목코드" in cost_lookup.columns)
+                                else pd.DataFrame()
+                            )
+                            _qc2_cost_info = _qc2_cost_row_df.iloc[0] if not _qc2_cost_row_df.empty else pd.Series(dtype=object)
+                            render_product_cost_card(
+                                _qc2_cost_pick,
+                                _qc2_cost_info,
+                                caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다. (위 드롭다운에서 고른 1개 품목)",
+                            )
                         for _qc2_bi, _qc2_code in enumerate(_qc2_selected_codes, start=1):
                             _qc2_code = str(_qc2_code)
                             st.markdown("---")
@@ -6852,19 +6321,20 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                 st.markdown(f"### 선택 품목 견적 분석 — {_qc2_code}")
                             _qc2_suffix = f"{_qc2_bi}_{abs(hash(_qc2_code)) % 100000}"
 
-                            # ── 2) 원가 카드 (품목검색 탭과 동일) ──
-                            st.markdown("#### 2) 원가 카드 (BOM_제조원가 연동)")
-                            _qc2_cost_row_df = (
-                                cost_lookup[cost_lookup["품목코드"].astype(str) == _qc2_code].copy()
-                                if (cost_lookup is not None and not cost_lookup.empty and "품목코드" in cost_lookup.columns)
-                                else pd.DataFrame()
-                            )
-                            _qc2_cost_info = _qc2_cost_row_df.iloc[0] if not _qc2_cost_row_df.empty else pd.Series(dtype=object)
-                            render_product_cost_card(
-                                _qc2_code,
-                                _qc2_cost_info,
-                                caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다.",
-                            )
+                            # ── 2) 원가 카드 (품목검색 탭과 동일) — 다중 선택 시 위 공통 드롭다운으로 대체 ──
+                            if _qc2_block_total == 1:
+                                st.markdown("#### 2) 원가 카드 (BOM_제조원가 연동)")
+                                _qc2_cost_row_df = (
+                                    cost_lookup[cost_lookup["품목코드"].astype(str) == _qc2_code].copy()
+                                    if (cost_lookup is not None and not cost_lookup.empty and "품목코드" in cost_lookup.columns)
+                                    else pd.DataFrame()
+                                )
+                                _qc2_cost_info = _qc2_cost_row_df.iloc[0] if not _qc2_cost_row_df.empty else pd.Series(dtype=object)
+                                render_product_cost_card(
+                                    _qc2_code,
+                                    _qc2_cost_info,
+                                    caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다.",
+                                )
 
                             _qc2_src = q_recent[q_recent["품목코드"].astype(str) == _qc2_code].copy() if "품목코드" in q_recent.columns else pd.DataFrame()
                             _qc2_sim_all = build_similar_product_history_frame(q_recent, _qc2_code, cost_lookup, item_rate_map, _qc2_rule_date)
