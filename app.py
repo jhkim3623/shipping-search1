@@ -6913,22 +6913,38 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                     if (pd.notna(_qc2_mfg_map.get(c, np.nan)) and pd.notna(_qc2_base_mfg))
                                     else np.nan
                                 )
-                                _qc2_liner_detail = _qc2_sim.apply(
-                                    lambda r: f"이형지: {r['이형지']}"
-                                    if str(r.get("매칭구분", "")) in ("이형지 대체", "이형지+점착제 대체")
-                                    else "",
-                                    axis=1,
-                                )
-                                _qc2_adh_detail = _qc2_sim.apply(
-                                    lambda r: f"점착제: {r['점착제코드']}"
-                                    if str(r.get("매칭구분", "")) in ("점착제 대체", "이형지+점착제 대체")
-                                    else "",
-                                    axis=1,
-                                )
-                                _qc2_sim["원가차이_상세"] = [
-                                    " · ".join([x for x in (a, b) if x])
-                                    for a, b in zip(_qc2_liner_detail, _qc2_adh_detail)
-                                ]
+                                # 대체 자재별 실제 원가 기여액 표기 (예: +113 (P700: 221원))
+                                # BOM_제조원가의 이형지원가/점착제원가를 품목코드별로 조회해 차액 계산
+                                _qc2_liner_cost_map, _qc2_adh_cost_map = {}, {}
+                                if cost_lookup is not None and not cost_lookup.empty and "품목코드" in cost_lookup.columns:
+                                    _qc2_cost_tmp = cost_lookup.copy()
+                                    _qc2_cost_tmp["품목코드"] = to_text_series(_qc2_cost_tmp["품목코드"], strip=True)
+                                    if "이형지원가" in _qc2_cost_tmp.columns:
+                                        _qc2_liner_cost_map = dict(zip(
+                                            _qc2_cost_tmp["품목코드"],
+                                            pd.to_numeric(_qc2_cost_tmp["이형지원가"], errors="coerce"),
+                                        ))
+                                    if "점착제원가" in _qc2_cost_tmp.columns:
+                                        _qc2_adh_cost_map = dict(zip(
+                                            _qc2_cost_tmp["품목코드"],
+                                            pd.to_numeric(_qc2_cost_tmp["점착제원가"], errors="coerce"),
+                                        ))
+                                _qc2_base_liner_cost = _qc2_liner_cost_map.get(_qc2_code, np.nan)
+                                _qc2_base_adh_cost = _qc2_adh_cost_map.get(_qc2_code, np.nan)
+
+                                def _qc2_cost_detail(r):
+                                    parts = []
+                                    if str(r.get("매칭구분", "")) in ("이형지 대체", "이형지+점착제 대체"):
+                                        _lv = _qc2_liner_cost_map.get(r["품목코드"], np.nan)
+                                        if pd.notna(_lv) and pd.notna(_qc2_base_liner_cost):
+                                            parts.append(f"{r['이형지']}: {_qc2_fmt_int(_lv - _qc2_base_liner_cost, signed=True)}원")
+                                    if str(r.get("매칭구분", "")) in ("점착제 대체", "이형지+점착제 대체"):
+                                        _av = _qc2_adh_cost_map.get(r["품목코드"], np.nan)
+                                        if pd.notna(_av) and pd.notna(_qc2_base_adh_cost):
+                                            parts.append(f"{r['점착제코드']}: {_qc2_fmt_int(_av - _qc2_base_adh_cost, signed=True)}원")
+                                    return " · ".join(parts)
+
+                                _qc2_sim["원가차이_상세"] = _qc2_sim.apply(_qc2_cost_detail, axis=1)
                                 _qc2_sim["원가차이(원/㎡)"] = _qc2_sim.apply(
                                     lambda r: (
                                         f"{_qc2_fmt_int(r['원가차이(원/㎡)'], signed=True)}"
@@ -7105,7 +7121,7 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                     if _qc2_isummary.empty:
                                         st.info("품목별 매출 데이터가 없습니다.")
                                     else:
-                                        _qc2_isum_show = _qc2_isum.copy()
+                                        _qc2_isum_show = _qc2_isummary.copy()
                                         if "최근일자" in _qc2_isum_show.columns:
                                             _qc2_isum_show["최근일자"] = pd.to_datetime(_qc2_isum_show["최근일자"], errors="coerce").dt.strftime("%Y-%m-%d")
                                         _qc2_isum_cols = [
