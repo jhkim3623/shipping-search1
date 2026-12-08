@@ -6844,25 +6844,30 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
 
                             _qc2_src = q_recent[q_recent["품목코드"].astype(str) == _qc2_code].copy() if "품목코드" in q_recent.columns else pd.DataFrame()
                             _qc2_sim_all = build_similar_product_history_frame(q_recent, _qc2_code, cost_lookup, item_rate_map, _qc2_rule_date)
+                            # 견적 진행업체는 기준 품목 출고이력이 없는 업체일 수 있으므로,
+                            # 현재 필터 스코프(q_recent)의 전체 거래처를 선택 가능하게 함 (품목 출고업체로 제한하지 않음)
                             _qc2_cust_options = (
-                                sorted(_qc2_src["거래처"].dropna().astype(str).str.strip().replace("", np.nan).dropna().unique().tolist())
-                                if "거래처" in _qc2_src.columns else []
+                                sorted(q_recent["거래처"].dropna().astype(str).str.strip().replace("", np.nan).dropna().unique().tolist())
+                                if "거래처" in q_recent.columns else []
                             )
 
                             # ── 3) 견적 진행업체 선택 (유사품목군 분석·매출분석에만 적용) ──
                             st.markdown("#### 3) 견적 진행업체 선택")
-                            st.caption("여기서 선택한 거래처는 아래 [유사품목군 분석]과 [매출분석 자료]에만 적용됩니다 — 품목 검색·원가 카드·거래처별 출고 이력에는 영향을 주지 않습니다.")
+                            st.caption(
+                                "견적 진행업체는 기준 품목 출고이력이 없는 업체일 수 있으므로, 현재 검색필터 스코프의 전체 거래처를 선택할 수 있습니다. "
+                                "여기서 선택한 거래처는 아래 [유사품목군 분석]과 [매출분석 자료]에만 적용됩니다 — 품목 검색·원가 카드·거래처별 출고 이력에는 영향을 주지 않습니다."
+                            )
                             if _qc2_cust_options:
                                 if st.session_state.get(f"qc2_cust_select_{_qc2_suffix}") not in _qc2_cust_options:
                                     st.session_state[f"qc2_cust_select_{_qc2_suffix}"] = _qc2_cust_options[0]
                                 _qc2_customer = st.selectbox(
-                                    "견적 진행업체 (유사품목군 분석·매출분석 대상)",
+                                    "견적 진행업체 (전체 거래처 중 선택 — 유사품목군 분석·매출분석 대상)",
                                     options=_qc2_cust_options,
                                     key=f"qc2_cust_select_{_qc2_suffix}",
                                 )
                             else:
                                 _qc2_customer = ""
-                                st.info("이 품목의 출고 거래처가 없습니다.")
+                                st.info("현재 검색필터 스코프에 거래처가 없습니다. 사이드바 필터를 조정해 주세요.")
 
                             # ── 4) 유사품목군 분석 (견적 진행업체의 유사제품 출고이력) ──
                             st.markdown("#### 4) 유사품목군 분석 — 견적 진행업체의 유사제품 출고이력")
@@ -6884,13 +6889,13 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                     if (pd.notna(_qc2_mfg_map.get(c, np.nan)) and pd.notna(_qc2_base_mfg))
                                     else np.nan
                                 )
-                                _qc2_sim["원가차이_T"] = _qc2_sim["원가차이(원/㎡)"].map(lambda v: _qc2_fmt_int(v, signed=True))
-                                _qc2_sim["레퍼런스단가_T"] = _qc2_sim["레퍼런스단가"].map(lambda v: _qc2_fmt_int(v))
-                                _qc2_sim["월평균출고량_T"] = _qc2_sim["월평균_출고량"].map(lambda v: _qc2_fmt_int(v))
-                                _qc2_sim["월평균매출_T"] = _qc2_sim["월평균_매출"].map(lambda v: _qc2_fmt_int(v))
-                                _qc2_sim["기준폭_T"] = _qc2_sim["기준폭"].map(lambda v: _qc2_fmt_int(v))
-                                _qc2_sim["길이_T"] = _qc2_sim["길이(m)"].map(lambda v: _qc2_fmt_int(v))
-                                _qc2_sim["출고횟수_T"] = _qc2_sim["출고횟수"].map(lambda v: _qc2_fmt_int(v))
+                                _qc2_sim["원가차이(원/㎡)"] = _qc2_sim["원가차이(원/㎡)"].map(lambda v: _qc2_fmt_int(v, signed=True))
+                                _qc2_sim["레퍼런스단가"] = _qc2_sim["레퍼런스단가"].map(lambda v: _qc2_fmt_int(v))
+                                _qc2_sim["월평균_출고량"] = _qc2_sim["월평균_출고량"].map(lambda v: _qc2_fmt_int(v))
+                                _qc2_sim["월평균_매출"] = _qc2_sim["월평균_매출"].map(lambda v: _qc2_fmt_int(v))
+                                _qc2_sim["기준폭"] = _qc2_sim["기준폭"].map(lambda v: _qc2_fmt_int(v))
+                                _qc2_sim["길이(m)"] = _qc2_sim["길이(m)"].map(lambda v: _qc2_fmt_int(v))
+                                _qc2_sim["출고횟수"] = _qc2_sim["출고횟수"].map(lambda v: _qc2_fmt_int(v))
                                 _qc2_grp_order = ["이형지 대체", "점착제 대체", "이형지+점착제 대체", "동일 사양(기준품목)"]
                                 _qc2_grp_desc = {
                                     "이형지 대체": "기준품목과 원지·점착제 동일, 이형지만 상이 → 이형지 차액만 반영해 참고단가로 견적 가능",
@@ -6899,9 +6904,9 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                     "동일 사양(기준품목)": "기준품목 자체의 출고 이력",
                                 }
                                 _qc2_sim_cols = [
-                                    "품목명(품목코드)", "이형지", "점착제코드", "매칭구분", "원가차이_T",
-                                    "재단구분", "기준폭_T", "길이_T", "출고횟수_T", "가로폭이력", "최근날짜",
-                                    "레퍼런스단가_T", "월평균출고량_T", "월평균매출_T",
+                                    "품목명(품목코드)", "이형지", "점착제코드", "매칭구분", "원가차이(원/㎡)",
+                                    "재단구분", "기준폭", "길이(m)", "출고횟수", "가로폭이력", "최근날짜",
+                                    "레퍼런스단가", "월평균_출고량", "월평균_매출",
                                 ]
                                 _qc2_sim_cols = [c for c in _qc2_sim_cols if c in _qc2_sim.columns]
                                 _qc2_gi = 0
@@ -6915,26 +6920,30 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                         f"<span style='font-size:0.82rem;color:#5b6675'>{_qc2_grp_desc.get(_qc2_label, '')}</span>",
                                         unsafe_allow_html=True,
                                     )
+                                    _qc2_right_align_cols = {
+                                        "원가차이(원/㎡)", "기준폭", "길이(m)", "출고횟수",
+                                        "레퍼런스단가", "월평균_출고량", "월평균_매출",
+                                    }
                                     clean_and_safe_display(
                                         _qc2_sub[_qc2_sim_cols],
                                         pinned_cols=["품목명(품목코드)"],
-                                        text_cols=list(_qc2_sim_cols),
+                                        text_cols=[c for c in _qc2_sim_cols if c not in _qc2_right_align_cols],
                                         height=calc_table_height(_qc2_sub),
                                         column_width_overrides={
                                             "품목명(품목코드)": 180,
                                             "이형지": 100,
                                             "점착제코드": 95,
                                             "매칭구분": 135,
-                                            "원가차이_T": 110,
+                                            "원가차이(원/㎡)": 110,
                                             "재단구분": 90,
-                                            "기준폭_T": 85,
-                                            "길이_T": 75,
-                                            "출고횟수_T": 85,
+                                            "기준폭": 85,
+                                            "길이(m)": 75,
+                                            "출고횟수": 85,
                                             "가로폭이력": 240,
                                             "최근날짜": 95,
-                                            "레퍼런스단가_T": 110,
-                                            "월평균출고량_T": 120,
-                                            "월평균매출_T": 120,
+                                            "레퍼런스단가": 110,
+                                            "월평균_출고량": 120,
+                                            "월평균_매출": 120,
                                         },
                                     )
                                 st.caption("원가차이(원/㎡) = 해당 품목 BOM 제조원가Ⅰ − 기준품목 BOM 제조원가Ⅰ (BOM 데이터가 없는 품목은 빈칸)")
@@ -6946,7 +6955,9 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                             elif _qc2_src.empty:
                                 st.info("선택 업체의 출고 데이터가 없습니다.")
                             else:
-                                _qc2_pack_src = _qc2_src[_qc2_src["거래처"].astype(str) == _qc2_customer].copy()
+                                # 매출분석 자료는 거래처별 매출 분석 탭과 동일하게 '선택 업체의 전체 품목 매출' 기준
+                                # (기준 품목 출고이력이 없는 신규 견적 진행업체도 전체 매출 데이터로 분석)
+                                _qc2_pack_src = q_recent[q_recent["거래처"].astype(str) == _qc2_customer].copy()
                                 if _qc2_pack_src.empty:
                                     st.info(f"선택 업체({_qc2_customer})의 출고 데이터가 없습니다.")
                                 else:
@@ -7001,6 +7012,8 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                     if _qc2_cmonthly.empty:
                                         st.info("월별 매출 추이 데이터가 없습니다.")
                                     else:
+                                        if "금액(원)" not in _qc2_cmonthly.columns:
+                                            _qc2_cmonthly["금액(원)"] = 0
                                         _qc2_fig_total = go.Figure()
                                         _qc2_fig_total.add_trace(go.Scatter(
                                             x=_qc2_cmonthly["날짜축"],
@@ -7077,6 +7090,8 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                                 _qc2_imonthly["품목표시"].astype(str).isin(_qc2_top_items)
                                             ].copy()
                                             if not _qc2_top_month.empty:
+                                                if "금액(원)" not in _qc2_top_month.columns:
+                                                    _qc2_top_month["금액(원)"] = 0
                                                 _qc2_axis = build_month_axis_frame(_qc2_months)
                                                 _qc2_fig_top = go.Figure()
                                                 for _qc2_item_name in _qc2_top_items:
