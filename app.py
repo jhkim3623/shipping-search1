@@ -4002,6 +4002,71 @@ def attach_reference_price_to_item_detail(show_df, rate_map=None, default_rule_d
     return work[ordered]
 
 
+ITEM_PROFIT_REVIEW_COLUMNS = [
+    "거래처", "최근 날짜", "레퍼런스단가", "제조원가Ⅰ", "공헌이익률", "제조원가Ⅱ", "영업이익률",
+    "출고횟수", "월평균 출고량", "월평균 매출", "총수량(M2)", "총매출", "예상영업이익",
+]
+
+
+def build_item_profitability_review_frame(q_scope, cost_lookup_df, product_label, customer=None, rate_map=None, default_rule_date=None):
+    """[거래처별 매출 분석] 선택 품목 블록용 수익성 표.
+
+    [품목별 수익성] 탭과 동일한 컬럼·산식(build_item_profitability_pack + apply_quote_price_adjustments)으로
+    선택 품목(·선택 거래처)의 수익성 행을 반환합니다.
+    레퍼런스단가는 [견적 레퍼런스] 탭과 동일 기준(기준일 2026-04-15 + 품목현황 인상률, 최근날짜가 기준일 이전만 보정)을 사용합니다.
+    """
+    cols = list(ITEM_PROFIT_REVIEW_COLUMNS)
+    if q_scope is None or q_scope.empty or "품목코드" not in q_scope.columns:
+        return pd.DataFrame(columns=cols)
+
+    code = str(product_label or "").split("|", 1)[0].strip()
+    q_item = q_scope[q_scope["품목코드"].astype(str).str.strip() == code].copy()
+    if q_item.empty:
+        return pd.DataFrame(columns=cols)
+
+    pack = build_item_profitability_pack(q_item, cost_lookup_df)
+    if pack is None or pack.empty:
+        return pd.DataFrame(columns=cols)
+
+    show = pack[pack["품목표시"].astype(str).str.strip() == str(product_label).strip()].copy()
+    if customer is not None and str(customer).strip() != "" and "거래처" in show.columns:
+        show = show[show["거래처"].astype(str).str.strip() == str(customer).strip()].copy()
+    if show.empty:
+        return pd.DataFrame(columns=cols)
+
+    base_date = pd.to_datetime(default_rule_date if default_rule_date is not None else "2026-04-15", errors="coerce")
+    if pd.isna(base_date):
+        base_date = pd.Timestamp("2026-04-15")
+
+    rules_df = build_sheet_rate_rules([code], rate_map or {}, base_date)
+    if rules_df is None or rules_df.empty:
+        rules_df = build_default_quote_price_rules(default_date=base_date, target_product_code=code)
+
+    show = apply_quote_price_adjustments(
+        show, rules_df=rules_df, default_date=base_date, target_product_code=code,
+    )
+    show["레퍼런스단가"] = pd.to_numeric(show.get("레퍼런스단가"), errors="coerce")
+    show["레퍼런스단가"] = show["레퍼런스단가"].where(show["레퍼런스단가"].notna(), pd.to_numeric(show.get("최근단가"), errors="coerce"))
+    show["공헌이익률"] = show.apply(lambda r: _margin_ratio(r.get("레퍼런스단가"), r.get("제조원가Ⅰ(㎡)")), axis=1)
+    show["영업이익률"] = show.apply(lambda r: _margin_ratio(r.get("레퍼런스단가"), r.get("제조원가Ⅱ(㎡)")), axis=1)
+    show["예상영업이익"] = show.apply(lambda r: _profit_amount(r.get("레퍼런스단가"), r.get("제조원가Ⅱ(㎡)"), r.get("총량_M2")), axis=1)
+
+    show = show.rename(columns={
+        "최근날짜": "최근 날짜",
+        "제조원가Ⅰ(㎡)": "제조원가Ⅰ",
+        "제조원가Ⅱ(㎡)": "제조원가Ⅱ",
+        "월평균_출고량": "월평균 출고량",
+        "월평균_매출": "월평균 매출",
+        "총량_M2": "총수량(M2)",
+        "매출액": "총매출",
+    })
+    _sort_cols = [c for c in ["총매출", "거래처"] if c in show.columns]
+    if _sort_cols:
+        show = show.sort_values(_sort_cols, ascending=[False, True][:len(_sort_cols)])
+    show = show.reset_index(drop=True)
+    return show[[c for c in cols if c in show.columns]]
+
+
 def similarity_to_target(values, target):
     vals = pd.to_numeric(values, errors="coerce").fillna(0)
     target = float(target) if target is not None else 0.0
@@ -9808,6 +9873,152 @@ if active_main_tab == "📊 거래처별 매출 분석":
                                     render_plotly_chart(fig_single, use_container_width=True)
                                 else:
                                     st.info("선택 품목의 월별 매출 그래프를 생성할 데이터가 없습니다.")
+
+                                # ── [추가] 선택 품목 제조원가 카드 (현재 판매단가 적정성 확인) ──
+                                _svc_code = str(selected_product).split("|", 1)[0].strip()
+                                _svc_cost_df = (
+                                    cost_lookup[cost_lookup["품목코드"].astype(str).str.strip() == _svc_code].copy()
+                                    if (cost_lookup is not None and not cost_lookup.empty and "품목코드" in cost_lookup.columns)
+                                    else pd.DataFrame()
+                                )
+                                _svc_cost_info = _svc_cost_df.iloc[0] if not _svc_cost_df.empty else pd.Series(dtype=object)
+                                st.markdown("#### 제조원가 카드 (BOM_제조원가 연동)")
+                                render_product_cost_card(
+                                    _svc_code,
+                                    _svc_cost_info,
+                                    caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다. 현재 판매단가가 적정한지 확인하는 용도입니다.",
+                                )
+
+                                # ── [추가] 선택 품목 수익성 ([품목별 수익성] 탭 연계) ──
+                                st.markdown("#### 선택 품목 수익성 ([품목별 수익성] 탭 연계)")
+                                st.caption("공헌이익률 = (레퍼런스단가 − 제조원가Ⅰ) ÷ 제조원가Ⅰ, 영업이익률 = (레퍼런스단가 − 제조원가Ⅱ) ÷ 제조원가Ⅱ · 레퍼런스단가는 [견적 레퍼런스] 기준(기준일 2026-04-15 + 품목현황 인상률, 최근 이력이 기준일 이전인 거래처만 보정)을 적용합니다.")
+                                _svc_profit = build_item_profitability_review_frame(
+                                    q,
+                                    cost_lookup,
+                                    selected_product,
+                                    customer=selected_customer,
+                                    rate_map=item_rate_map,
+                                    default_rule_date=pd.Timestamp("2026-04-15"),
+                                )
+                                if _svc_profit.empty:
+                                    st.info("선택 품목·거래처의 수익성 데이터(제조원가 포함)가 없습니다.")
+                                else:
+                                    clean_and_safe_display(
+                                        _svc_profit,
+                                        pinned_cols=["거래처"],
+                                        text_cols=["거래처", "최근 날짜"],
+                                        height=None,
+                                        column_width_overrides={
+                                            "거래처": 190,
+                                            "최근 날짜": 92,
+                                            "레퍼런스단가": 88,
+                                            "제조원가Ⅰ": 82,
+                                            "공헌이익률": 82,
+                                            "제조원가Ⅱ": 82,
+                                            "영업이익률": 82,
+                                            "출고횟수": 72,
+                                            "월평균 출고량": 96,
+                                            "월평균 매출": 108,
+                                            "총수량(M2)": 96,
+                                            "총매출": 108,
+                                            "예상영업이익": 112,
+                                        },
+                                    )
+
+                                # ── [추가] 선택 품목 전체 거래처 출고 이력 (견적 레퍼런스 탭 6) 연계, 거래처 필터 미적용) ──
+                                st.markdown("#### 거래처별 출고 이력 — 선택 품목 전체 거래처 ([견적 레퍼런스] 탭과 동일)")
+                                st.caption("선택한 품목을 출고한 모든 거래처의 최근단가·레퍼런스단가·출고량·매출을 보여줍니다. 사이드바 '거래처' 필터와 무관하게 전체 거래처를 대상으로 하며, 담당부서·담당자·기간 필터만 적용됩니다.")
+                                _svc_need_cols = list(dict.fromkeys(c for c in [
+                                    "날짜", dept_col, manager_col, "거래처", "품목코드", "품목명(공식)", "점착제코드", "점착제명",
+                                    "재단구분", "기준폭", "가로폭(mm)", "수량(M2)", "단가(원/M2)", "금액(원)", "담당자",
+                                ] if c and c in rec.columns))
+                                _svc_scope_src = rec[_svc_need_cols].copy() if _svc_need_cols else pd.DataFrame()
+                                if not _svc_scope_src.empty and "품목코드" in _svc_scope_src.columns:
+                                    _svc_scope_src = _svc_scope_src[_svc_scope_src["품목코드"].astype(str).str.strip() == _svc_code].copy()
+                                _svc_all_src = apply_filters(
+                                    _svc_scope_src,
+                                    dept_col=dept_col,
+                                    manager_col=manager_col,
+                                    sel_dept=sel_dept,
+                                    sel_manager=sel_manager,
+                                    start_ts=start_ts,
+                                    end_ts=end_ts,
+                                )
+                                if not _svc_all_src.empty and "단가(원/M2)" in _svc_all_src.columns:
+                                    _svc_all_src = _svc_all_src[_svc_all_src["단가(원/M2)"].notna() & (_svc_all_src["단가(원/M2)"] > 0)]
+                                for _svc_col in ["품목코드", "품목명(공식)"]:
+                                    if _svc_col in _svc_all_src.columns:
+                                        _svc_all_src = _svc_all_src[~_svc_all_src[_svc_col].astype(str).str.contains("샘플", case=False, na=False)]
+                                _svc_cust_df = build_customer_history_table(_svc_all_src)
+                                _svc_rule_date = pd.Timestamp("2026-04-15")
+                                _svc_rate_hit = lookup_item_increase_rate(_svc_code, item_rate_map)
+                                if not _svc_cust_df.empty and "최근날짜" in _svc_cust_df.columns and "최근단가" in _svc_cust_df.columns:
+                                    _svc_rule_df = build_default_quote_price_rules(default_date=_svc_rule_date, target_product_code=_svc_code)
+                                    if _svc_rate_hit is not None:
+                                        _svc_rule_df["인상률(%)"] = float(_svc_rate_hit["rate"])
+                                    _svc_adj = apply_quote_price_adjustments(
+                                        _svc_cust_df,
+                                        rules_df=_svc_rule_df,
+                                        default_date=_svc_rule_date,
+                                        target_product_code=_svc_code,
+                                    )
+                                    for _svc_c in ["단가인상기준일", "적용인상률(%)", "레퍼런스단가"]:
+                                        _svc_cust_df[_svc_c] = _svc_adj[_svc_c].values
+                                    _svc_base_cols = [c for c in _svc_cust_df.columns if c not in ("최근단가", "단가인상기준일", "적용인상률(%)", "레퍼런스단가")]
+                                    _svc_pos = (_svc_base_cols.index("최근날짜") + 1) if "최근날짜" in _svc_base_cols else len(_svc_base_cols)
+                                    _svc_cust_df = _svc_cust_df[_svc_base_cols[:_svc_pos] + ["단가인상기준일", "적용인상률(%)", "레퍼런스단가", "최근단가"] + _svc_base_cols[_svc_pos:]]
+                                if _svc_cust_df.empty:
+                                    st.info(f"'{_svc_code}' 품목의 출고 이력이 현재 필터(기간·담당부서·담당자)에 없습니다.")
+                                else:
+                                    _svc_n_cust = _svc_cust_df["거래처"].nunique() if "거래처" in _svc_cust_df.columns else 0
+                                    if start_ts is not None and end_ts is not None:
+                                        _svc_period_txt = f"{start_ts.strftime('%Y-%m-%d')} ~ {end_ts.strftime('%Y-%m-%d')}"
+                                    else:
+                                        _svc_period_txt = "적용된 필터 기간"
+                                    st.caption(f"적용 기간: {_svc_period_txt} · 거래처 {_svc_n_cust}개 · {len(_svc_cust_df):,}행")
+                                    if _svc_rate_hit is not None:
+                                        st.caption(f"💹 단가 인상 반영: 기준일 2026-04-15 · 품목현황 인상률 {float(_svc_rate_hit['rate']):,.2f}% — 최근날짜가 기준일 이전인 거래처만 레퍼런스단가에 반영됩니다. (견적 레퍼런스 탭과 동일 기준)")
+                                    else:
+                                        st.caption("ℹ️ 품목현황 시트에서 이 품목의 인상률을 찾지 못해 적용인상률 0.00% (레퍼런스단가 = 최근단가)로 표시합니다.")
+                                    _svc_tot_qty = pd.to_numeric(_svc_cust_df.get("총량_M2"), errors="coerce").sum() if "총량_M2" in _svc_cust_df.columns else np.nan
+                                    _svc_tot_amt = pd.to_numeric(_svc_cust_df.get("매출액"), errors="coerce").sum() if "매출액" in _svc_cust_df.columns else np.nan
+                                    _svc_wavg = (_svc_tot_amt / _svc_tot_qty) if (pd.notna(_svc_tot_qty) and pd.notna(_svc_tot_amt) and _svc_tot_qty > 0) else np.nan
+                                    _svc_mc = st.columns(4)
+                                    _svc_mc[0].metric("전체 거래처 수", f"{int(_svc_n_cust):,}")
+                                    _svc_mc[1].metric("총 출고량(㎡)", f"{0 if pd.isna(_svc_tot_qty) else _svc_tot_qty:,.1f}")
+                                    _svc_mc[2].metric("총 매출액", f"{0 if pd.isna(_svc_tot_amt) else int(round(_svc_tot_amt)):,}원")
+                                    _svc_mc[3].metric("가중평균단가(원/㎡)", "" if pd.isna(_svc_wavg) else f"{_svc_wavg:,.1f}")
+                                    _svc_cust_df = _svc_cust_df.rename(columns={
+                                        "단가인상기준일": "인상기준일",
+                                        "적용인상률(%)": "인상률(%)",
+                                    })
+                                    clean_and_safe_display(
+                                        _svc_cust_df,
+                                        pinned_cols=["거래처", "품목코드"],
+                                        text_cols=["거래처", "품목코드", "점착제코드", "점착제명", "재단구분", "기준폭이력", "가로폭이력", "최근날짜", "인상기준일", "담당자"],
+                                        height=calc_table_height(_svc_cust_df, max_rows=14),
+                                        column_width_overrides={
+                                            "거래처": 170,
+                                            "품목코드": 145,
+                                            "점착제코드": 74,
+                                            "점착제명": 52,
+                                            "재단구분": 62,
+                                            "기준폭이력": 52,
+                                            "가로폭이력": 150,
+                                            "최근날짜": 72,
+                                            "인상기준일": 70,
+                                            "인상률(%)": 58,
+                                            "레퍼런스단가": 68,
+                                            "최근단가": 54,
+                                            "출고횟수": 46,
+                                            "월평균_출고량": 66,
+                                            "월평균_매출": 70,
+                                            "총량_M2": 78,
+                                            "매출액": 88,
+                                            "담당자": 54,
+                                        },
+                                        center_cols=["점착제코드", "재단구분", "기준폭이력"],
+                                    )
 
                                 st.markdown("#### 선택 품목 원자료")
                                 if raw_df.empty:
