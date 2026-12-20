@@ -3953,6 +3953,55 @@ def apply_quote_price_adjustments(work, rules_df, direct_compare_days=23, defaul
     return df
 
 
+def attach_reference_price_to_item_detail(show_df, rate_map=None, default_rule_date=None):
+    """[품목별 변화율 상세] 표용: 최근단가일자(최근단가 왼쪽)와 레퍼런스단가(최근단가 오른쪽) 컬럼을 붙여 반환합니다.
+
+    레퍼런스단가는 [견적 레퍼런스] 탭과 동일한 기준을 사용합니다.
+    기준일(기본 2026-04-15) + 품목현황 시트 인상률 → 최근단가일자가 기준일 이전이면
+    최근단가 × (1 + 인상률), 기준일 이후(인상 후 출고)이면 최근단가 그대로.
+    """
+    if show_df is None or show_df.empty or "최근단가" not in show_df.columns:
+        return show_df
+
+    work = show_df.copy()
+    base_date = pd.to_datetime(default_rule_date if default_rule_date is not None else "2026-04-15", errors="coerce")
+    if pd.isna(base_date):
+        base_date = pd.Timestamp("2026-04-15")
+
+    if "최근단가일자" in work.columns:
+        date_src = work["최근단가일자"]
+    elif "최근일자" in work.columns:
+        date_src = work["최근일자"]
+    else:
+        date_src = pd.Series(pd.NaT, index=work.index)
+    work["최근단가일자"] = pd.to_datetime(date_src, errors="coerce").dt.strftime("%Y-%m-%d")
+    work["최근단가일자"] = work["최근단가일자"].fillna("")
+
+    if "품목코드" in work.columns:
+        codes = work["품목코드"].astype(str).str.strip()
+    else:
+        # 품목표시 = "품목코드 | 품목명(공식)" 형식 → 앞부분이 품목코드
+        codes = work["품목표시"].astype(str).str.split("|", n=1, regex=False).str[0].str.strip()
+
+    adj_input = pd.DataFrame({
+        "품목코드": codes.values,
+        "최근날짜": work["최근단가일자"].replace("", np.nan).values,
+        "최근단가": pd.to_numeric(work["최근단가"], errors="coerce").values,
+    })
+    rules_df = build_sheet_rate_rules(adj_input["품목코드"].drop_duplicates().tolist(), rate_map or {}, base_date)
+    adjusted = apply_quote_price_adjustments(adj_input, rules_df=rules_df, default_date=base_date)
+    ref_price = pd.to_numeric(adjusted["레퍼런스단가"], errors="coerce").round(0)
+    work["레퍼런스단가"] = ref_price.astype("Int64").values
+
+    ordered = [c for c in work.columns if c not in ("최근단가일자", "레퍼런스단가")]
+    if "최근단가" in ordered:
+        pos = ordered.index("최근단가")
+        ordered = ordered[:pos] + ["최근단가일자", "최근단가", "레퍼런스단가"] + ordered[pos + 1:]
+    else:
+        ordered = ordered + ["최근단가일자", "레퍼런스단가"]
+    return work[ordered]
+
+
 def similarity_to_target(values, target):
     vals = pd.to_numeric(values, errors="coerce").fillna(0)
     target = float(target) if target is not None else 0.0
@@ -4684,8 +4733,8 @@ def build_customer_sales_analysis(q, selected_end_month=None):
     recent_price = (
         df.sort_values("날짜")
         .groupby(["거래처", "품목표시"], as_index=False, observed=True)
-        .tail(1)[["거래처", "품목표시", "단가(원/M2)"]]
-        .rename(columns={"단가(원/M2)": "최근단가"})
+        .tail(1)[["거래처", "품목표시", "날짜", "단가(원/M2)"]]
+        .rename(columns={"단가(원/M2)": "최근단가", "날짜": "최근단가일자"})
     )
     item_summary = item_summary.merge(recent_price, on=["거래처", "품목표시"], how="left")
 
@@ -4981,8 +5030,8 @@ def build_customer_integrated_analysis(q, selected_customers_tuple, selected_end
     recent_price = (
         df.sort_values("날짜")
         .groupby(["품목표시"], as_index=False)
-        .tail(1)[["품목표시", "단가(원/M2)"]]
-        .rename(columns={"단가(원/M2)": "최근단가"})
+        .tail(1)[["품목표시", "날짜", "단가(원/M2)"]]
+        .rename(columns={"단가(원/M2)": "최근단가", "날짜": "최근단가일자"})
     )
     integrated_item_summary = integrated_item_summary.merge(recent_price, on=["품목표시"], how="left")
 
@@ -9589,18 +9638,21 @@ if active_main_tab == "📊 거래처별 매출 분석":
                                 c for c in [
                                     "품목표시", "총매출액", "총판매량",
                                     "전반부_평균매출", "후반부_평균매출", "평균증감액",
-                                    "최근단가", "최근월매출", "변화율(%)", "가로폭이력", "최근일자"
+                                    "최근단가일자", "최근단가", "최근월매출", "변화율(%)", "가로폭이력"
                                 ] if c in item_detail.columns
                             ]
                             show_df = item_detail[show_cols].sort_values(["총매출액", "품목표시"], ascending=[False, True]).reset_index(drop=True)
-
-                            if "최근일자" in show_df.columns:
-                                show_df["최근일자"] = pd.to_datetime(show_df["최근일자"], errors="coerce").dt.strftime("%Y-%m-%d")
+                            # 최근단가 왼쪽 = 최근단가일자, 오른쪽 = 레퍼런스단가 (견적 레퍼런스 탭과 동일 기준)
+                            show_df = attach_reference_price_to_item_detail(
+                                show_df,
+                                rate_map=item_rate_map,
+                                default_rule_date=pd.Timestamp("2026-04-15"),
+                            )
 
                             clean_and_safe_display(
                                 show_df,
                                 pinned_cols=["품목표시"],
-                                text_cols=["품목표시", "가로폭이력", "최근일자"],
+                                text_cols=["품목표시", "가로폭이력", "최근단가일자"],
                                 column_width_overrides={
                                     "품목표시": 180,
                                     "총매출액": 95,
@@ -9608,13 +9660,15 @@ if active_main_tab == "📊 거래처별 매출 분석":
                                     "전반부_평균매출": 120,
                                     "후반부_평균매출": 120,
                                     "평균증감액": 100,
+                                    "최근단가일자": 95,
                                     "최근단가": 85,
+                                    "레퍼런스단가": 95,
                                     "최근월매출": 95,
                                     "변화율(%)": 85,
                                     "가로폭이력": 220,
-                                    "최근일자": 95,
                                 }
                             )
+                            st.caption("최근단가일자 = 최근단가가 적용된 마지막 출고일 · 레퍼런스단가 = 최근단가일자가 인상기준일(2026-04-15) 이전이면 품목현황 인상률을 반영한 단가(최근단가 × (1 + 인상률)), 이후면 최근단가와 동일 — [견적 레퍼런스] 탭과 동일 기준")
 
                             top7 = show_df.head(7).copy()
 
@@ -9907,18 +9961,21 @@ if active_main_tab == "📊 거래처통합분석":
                             c for c in [
                                 "품목표시", "총매출액", "총판매량",
                                 "전반부_평균매출", "후반부_평균매출", "평균증감액",
-                                "최근단가", "최근월매출", "변화율(%)", "가로폭이력", "최근일자"
+                                "최근단가일자", "최근단가", "최근월매출", "변화율(%)", "가로폭이력"
                             ] if c in item_detail.columns
                         ]
                         show_df = item_detail[show_cols].sort_values(["총매출액", "품목표시"], ascending=[False, True]).reset_index(drop=True)
-
-                        if "최근일자" in show_df.columns:
-                            show_df["최근일자"] = pd.to_datetime(show_df["최근일자"], errors="coerce").dt.strftime("%Y-%m-%d")
+                        # 최근단가 왼쪽 = 최근단가일자, 오른쪽 = 레퍼런스단가 (견적 레퍼런스 탭과 동일 기준)
+                        show_df = attach_reference_price_to_item_detail(
+                            show_df,
+                            rate_map=item_rate_map,
+                            default_rule_date=pd.Timestamp("2026-04-15"),
+                        )
 
                         clean_and_safe_display(
                             show_df,
                             pinned_cols=["품목표시"],
-                            text_cols=["품목표시", "가로폭이력", "최근일자"],
+                            text_cols=["품목표시", "가로폭이력", "최근단가일자"],
                             column_width_overrides={
                                 "품목표시": 180,
                                 "총매출액": 95,
@@ -9926,13 +9983,15 @@ if active_main_tab == "📊 거래처통합분석":
                                 "전반부_평균매출": 120,
                                 "후반부_평균매출": 120,
                                 "평균증감액": 100,
+                                "최근단가일자": 95,
                                 "최근단가": 85,
+                                "레퍼런스단가": 95,
                                 "최근월매출": 95,
                                 "변화율(%)": 85,
                                 "가로폭이력": 220,
-                                "최근일자": 95,
                             }
                         )
+                        st.caption("최근단가일자 = 최근단가가 적용된 마지막 출고일 · 레퍼런스단가 = 최근단가일자가 인상기준일(2026-04-15) 이전이면 품목현황 인상률을 반영한 단가(최근단가 × (1 + 인상률)), 이후면 최근단가와 동일 — [견적 레퍼런스] 탭과 동일 기준")
 
                         top7 = show_df.head(7).copy()
 
