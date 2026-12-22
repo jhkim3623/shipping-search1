@@ -5869,7 +5869,7 @@ if active_main_tab == "🔎 품목 검색":
                                 heading="##### 원가 카드 (BOM_제조원가 연동)",
                                 caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다. (위 드롭다운에서 고른 1개 품목)",
                             )
-                            st.markdown(f"###### 거래처별 출고 이력 — 선택 품목 {len(_ps_selected_codes)}개 순차 표시")
+                            _ps_graph_code = _ps_cost_pick
                         else:
                             _ps_single_code = str(_ps_selected_codes[0])
                             st.markdown(f"#### 선택 품목 거래처별 분석 — {_ps_single_code}")
@@ -5886,7 +5886,95 @@ if active_main_tab == "🔎 품목 검색":
                                 heading="##### 원가 카드 (BOM_제조원가 연동)",
                                 caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다.",
                             )
-                            st.markdown("###### 거래처별 출고 이력")
+                            _ps_graph_code = _ps_single_code
+
+                        # ── [추가] 선택 품목 월별 매출 그래프 (거래처별 매출분석 탭과 동일 형식) ──
+                        st.markdown("#### 선택 품목 월별 매출 그래프")
+                        if _ps_multi:
+                            st.caption(f"위 원가 카드에서 고른 품목({_ps_graph_code}) 기준입니다. (그래프는 원가 카드와 동일하게 품목 1개만 표시합니다)")
+                        _ps_graph_src = (
+                            q_recent[q_recent["품목코드"].astype(str).str.strip() == str(_ps_graph_code).strip()].copy()
+                            if ("품목코드" in q_recent.columns and not q_recent.empty)
+                            else pd.DataFrame()
+                        )
+                        if not _ps_graph_src.empty and "날짜" in _ps_graph_src.columns:
+                            _ps_graph_src["날짜"] = pd.to_datetime(_ps_graph_src["날짜"], errors="coerce")
+                            _ps_graph_src = _ps_graph_src[_ps_graph_src["날짜"].notna()].copy()
+                            _ps_graph_src["월"] = _ps_graph_src["날짜"].dt.strftime("%Y-%m")
+                            for _ps_gc in ["금액(원)", "수량(M2)"]:
+                                _ps_graph_src[_ps_gc] = (
+                                    pd.to_numeric(_ps_graph_src[_ps_gc], errors="coerce").fillna(0)
+                                    if _ps_gc in _ps_graph_src.columns else 0
+                                )
+                            _ps_graph_month = (
+                                _ps_graph_src.groupby("월", as_index=False)
+                                .agg(매출액=("금액(원)", "sum"), 판매량=("수량(M2)", "sum"))
+                                .sort_values("월")
+                                .reset_index(drop=True)
+                            )
+                        else:
+                            _ps_graph_month = pd.DataFrame()
+
+                        if _ps_graph_month.empty:
+                            st.info("선택 품목의 월별 매출 그래프를 생성할 데이터가 없습니다.")
+                        else:
+                            _ps_graph_all_months = (
+                                sorted(pd.to_datetime(q_recent["날짜"], errors="coerce").dropna().dt.strftime("%Y-%m").unique().tolist())
+                                if "날짜" in q_recent.columns else []
+                            )
+                            month_axis_single = build_month_axis_frame(
+                                _ps_graph_all_months if _ps_graph_all_months else _ps_graph_month["월"].tolist()
+                            )
+                            single_sales = align_monthly_series(month_axis_single, _ps_graph_month[["월", "매출액"]], "매출액")
+                            single_qty = align_monthly_series(month_axis_single, _ps_graph_month[["월", "판매량"]], "판매량")
+
+                            fig_single = go.Figure()
+                            fig_single.add_trace(go.Bar(
+                                x=single_qty["날짜축"],
+                                y=single_qty["판매량"],
+                                name="월출고 수량(M2)",
+                                marker_color="rgba(54, 162, 235, 0.58)",
+                                text=[f"{v:,.1f}" if pd.notna(v) and v != 0 else "" for v in single_qty["판매량"]],
+                                textposition="outside",
+                                yaxis="y2",
+                                hovertemplate="월: %{x|%Y-%m}<br>출고량: %{y:,.1f} M2<extra></extra>",
+                            ))
+                            fig_single.add_trace(go.Scatter(
+                                x=single_sales["날짜축"],
+                                y=single_sales["매출액"],
+                                mode="lines+markers+text",
+                                name=str(_ps_graph_code),
+                                line=dict(color="#e74c3c", width=3),
+                                marker=dict(size=8),
+                                text=[sales_to_manwon_label(v) if pd.notna(v) and v != 0 else "" for v in single_sales["매출액"]],
+                                textposition="top center",
+                                textfont=dict(size=9),
+                                cliponaxis=False,
+                                hovertemplate="월: %{x|%Y-%m}<br>매출: %{y:,.0f}원<extra></extra>",
+                            ))
+                            fig_single.update_layout(
+                                title=f"{_ps_graph_code} 월별 매출 / 출고량 추이",
+                                height=430,
+                                hovermode="x unified",
+                                margin=dict(l=20, r=55, t=40, b=90),
+                                yaxis=dict(title="매출액(원)", tickformat=",", automargin=True),
+                                yaxis2=dict(
+                                    title="출고량(M2)",
+                                    overlaying="y",
+                                    side="right",
+                                    tickformat=",.1f",
+                                    automargin=True,
+                                    showgrid=False,
+                                ),
+                                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                            )
+                            fig_single = add_year_month_axis(fig_single, month_axis_single["날짜축"])
+                            render_plotly_chart(fig_single, use_container_width=True, key=f"ps_item_monthly_{_ps_graph_code}")
+
+                        st.markdown(
+                            f"###### 거래처별 출고 이력 — 선택 품목 {len(_ps_selected_codes)}개 순차 표시"
+                            if _ps_multi else "###### 거래처별 출고 이력"
+                        )
 
                         # ── 거래처별 출고 이력: 선택 품목별 블록 순차 표시 ──
                         _ps_block_total = len(_ps_selected_codes)
@@ -10338,6 +10426,152 @@ if active_main_tab == "📊 거래처통합분석":
                                 render_plotly_chart(fig_single, use_container_width=True, key=f"tab5b_single_{group_name}_{selected_product}")
                             else:
                                 st.info("선택 품목의 월별 매출 그래프를 생성할 데이터가 없습니다.")
+
+                            # ── [추가] 선택 품목 제조원가 카드 (거래처별 매출분석 탭과 동일) ──
+                            _itg_code = str(selected_product).split("|", 1)[0].strip()
+                            _itg_cost_df = (
+                                cost_lookup[cost_lookup["품목코드"].astype(str).str.strip() == _itg_code].copy()
+                                if (cost_lookup is not None and not cost_lookup.empty and "품목코드" in cost_lookup.columns)
+                                else pd.DataFrame()
+                            )
+                            _itg_cost_info = _itg_cost_df.iloc[0] if not _itg_cost_df.empty else pd.Series(dtype=object)
+                            st.markdown("#### 제조원가 카드 (BOM_제조원가 연동)")
+                            render_product_cost_card(
+                                _itg_code,
+                                _itg_cost_info,
+                                caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다. 현재 판매단가가 적정한지 확인하는 용도입니다.",
+                            )
+
+                            # ── [추가] 선택 품목 수익성 ([품목별 수익성] 탭 연계, 통합 선택 범위) ──
+                            st.markdown("#### 선택 품목 수익성 ([품목별 수익성] 탭 연계)")
+                            st.caption("공헌이익률 = (레퍼런스단가 − 제조원가Ⅰ) ÷ 제조원가Ⅰ, 영업이익률 = (레퍼런스단가 − 제조원가Ⅱ) ÷ 제조원가Ⅱ · 레퍼런스단가는 [견적 레퍼런스] 기준(기준일 2026-04-15 + 품목현황 인상률, 최근 이력이 기준일 이전인 거래처만 보정)을 적용합니다. · 통합 선택 범위(선택 거래처 합산 기준)의 거래처별 행을 표시합니다.")
+                            _itg_profit = build_item_profitability_review_frame(
+                                integrated_raw_df,
+                                cost_lookup,
+                                selected_product,
+                                customer=None,
+                                rate_map=item_rate_map,
+                                default_rule_date=pd.Timestamp("2026-04-15"),
+                            )
+                            if _itg_profit.empty:
+                                st.info("선택 품목·거래처의 수익성 데이터(제조원가 포함)가 없습니다.")
+                            else:
+                                clean_and_safe_display(
+                                    _itg_profit,
+                                    pinned_cols=["거래처"],
+                                    text_cols=["거래처", "최근 날짜"],
+                                    height=None,
+                                    column_width_overrides={
+                                        "거래처": 190,
+                                        "최근 날짜": 92,
+                                        "레퍼런스단가": 88,
+                                        "제조원가Ⅰ": 82,
+                                        "공헌이익률": 82,
+                                        "제조원가Ⅱ": 82,
+                                        "영업이익률": 82,
+                                        "출고횟수": 72,
+                                        "월평균 출고량": 96,
+                                        "월평균 매출": 108,
+                                        "총수량(M2)": 96,
+                                        "총매출": 108,
+                                        "예상영업이익": 112,
+                                    },
+                                )
+
+                            # ── [추가] 선택 품목 전체 거래처 출고 이력 (견적 레퍼런스 탭 6) 연계, 거래처 필터 미적용) ──
+                            st.markdown("#### 거래처별 출고 이력 — 선택 품목 전체 거래처 ([견적 레퍼런스] 탭과 동일)")
+                            st.caption("선택한 품목을 출고한 모든 거래처의 최근단가·레퍼런스단가·출고량·매출을 보여줍니다. 사이드바 '거래처' 필터와 무관하게 전체 거래처를 대상으로 하며, 담당부서·담당자·기간 필터만 적용됩니다.")
+                            _itg_need_cols = list(dict.fromkeys(c for c in [
+                                "날짜", dept_col, manager_col, "거래처", "품목코드", "품목명(공식)", "점착제코드", "점착제명",
+                                "재단구분", "기준폭", "가로폭(mm)", "수량(M2)", "단가(원/M2)", "금액(원)", "담당자",
+                            ] if c and c in rec.columns))
+                            _itg_scope_src = rec[_itg_need_cols].copy() if _itg_need_cols else pd.DataFrame()
+                            if not _itg_scope_src.empty and "품목코드" in _itg_scope_src.columns:
+                                _itg_scope_src = _itg_scope_src[_itg_scope_src["품목코드"].astype(str).str.strip() == _itg_code].copy()
+                            _itg_all_src = apply_filters(
+                                _itg_scope_src,
+                                dept_col=dept_col,
+                                manager_col=manager_col,
+                                sel_dept=sel_dept,
+                                sel_manager=sel_manager,
+                                start_ts=start_ts,
+                                end_ts=end_ts,
+                            )
+                            if not _itg_all_src.empty and "단가(원/M2)" in _itg_all_src.columns:
+                                _itg_all_src = _itg_all_src[_itg_all_src["단가(원/M2)"].notna() & (_itg_all_src["단가(원/M2)"] > 0)]
+                            for _itg_col in ["품목코드", "품목명(공식)"]:
+                                if _itg_col in _itg_all_src.columns:
+                                    _itg_all_src = _itg_all_src[~_itg_all_src[_itg_col].astype(str).str.contains("샘플", case=False, na=False)]
+                            _itg_cust_df = build_customer_history_table(_itg_all_src)
+                            _itg_rule_date = pd.Timestamp("2026-04-15")
+                            _itg_rate_hit = lookup_item_increase_rate(_itg_code, item_rate_map)
+                            if not _itg_cust_df.empty and "최근날짜" in _itg_cust_df.columns and "최근단가" in _itg_cust_df.columns:
+                                _itg_rule_df = build_default_quote_price_rules(default_date=_itg_rule_date, target_product_code=_itg_code)
+                                if _itg_rate_hit is not None:
+                                    _itg_rule_df["인상률(%)"] = float(_itg_rate_hit["rate"])
+                                _itg_adj = apply_quote_price_adjustments(
+                                    _itg_cust_df,
+                                    rules_df=_itg_rule_df,
+                                    default_date=_itg_rule_date,
+                                    target_product_code=_itg_code,
+                                )
+                                for _itg_c in ["단가인상기준일", "적용인상률(%)", "레퍼런스단가"]:
+                                    _itg_cust_df[_itg_c] = _itg_adj[_itg_c].values
+                                _itg_base_cols = [c for c in _itg_cust_df.columns if c not in ("최근단가", "단가인상기준일", "적용인상률(%)", "레퍼런스단가")]
+                                _itg_pos = (_itg_base_cols.index("최근날짜") + 1) if "최근날짜" in _itg_base_cols else len(_itg_base_cols)
+                                _itg_cust_df = _itg_cust_df[_itg_base_cols[:_itg_pos] + ["단가인상기준일", "적용인상률(%)", "레퍼런스단가", "최근단가"] + _itg_base_cols[_itg_pos:]]
+                            if _itg_cust_df.empty:
+                                st.info(f"'{_itg_code}' 품목의 출고 이력이 현재 필터(기간·담당부서·담당자)에 없습니다.")
+                            else:
+                                _itg_n_cust = _itg_cust_df["거래처"].nunique() if "거래처" in _itg_cust_df.columns else 0
+                                if start_ts is not None and end_ts is not None:
+                                    _itg_period_txt = f"{start_ts.strftime('%Y-%m-%d')} ~ {end_ts.strftime('%Y-%m-%d')}"
+                                else:
+                                    _itg_period_txt = "적용된 필터 기간"
+                                st.caption(f"적용 기간: {_itg_period_txt} · 거래처 {_itg_n_cust}개 · {len(_itg_cust_df):,}행")
+                                if _itg_rate_hit is not None:
+                                    st.caption(f"💹 단가 인상 반영: 기준일 2026-04-15 · 품목현황 인상률 {float(_itg_rate_hit['rate']):,.2f}% — 최근날짜가 기준일 이전인 거래처만 레퍼런스단가에 반영됩니다. (견적 레퍼런스 탭과 동일 기준)")
+                                else:
+                                    st.caption("ℹ️ 품목현황 시트에서 이 품목의 인상률을 찾지 못해 적용인상률 0.00% (레퍼런스단가 = 최근단가)로 표시합니다.")
+                                _itg_tot_qty = pd.to_numeric(_itg_cust_df.get("총량_M2"), errors="coerce").sum() if "총량_M2" in _itg_cust_df.columns else np.nan
+                                _itg_tot_amt = pd.to_numeric(_itg_cust_df.get("매출액"), errors="coerce").sum() if "매출액" in _itg_cust_df.columns else np.nan
+                                _itg_wavg = (_itg_tot_amt / _itg_tot_qty) if (pd.notna(_itg_tot_qty) and pd.notna(_itg_tot_amt) and _itg_tot_qty > 0) else np.nan
+                                _itg_mc = st.columns(4)
+                                _itg_mc[0].metric("전체 거래처 수", f"{int(_itg_n_cust):,}")
+                                _itg_mc[1].metric("총 출고량(㎡)", f"{0 if pd.isna(_itg_tot_qty) else _itg_tot_qty:,.1f}")
+                                _itg_mc[2].metric("총 매출액", f"{0 if pd.isna(_itg_tot_amt) else int(round(_itg_tot_amt)):,}원")
+                                _itg_mc[3].metric("가중평균단가(원/㎡)", "" if pd.isna(_itg_wavg) else f"{_itg_wavg:,.1f}")
+                                _itg_cust_df = _itg_cust_df.rename(columns={
+                                    "단가인상기준일": "인상기준일",
+                                    "적용인상률(%)": "인상률(%)",
+                                })
+                                clean_and_safe_display(
+                                    _itg_cust_df,
+                                    pinned_cols=["거래처", "품목코드"],
+                                    text_cols=["거래처", "품목코드", "점착제코드", "점착제명", "재단구분", "기준폭이력", "가로폭이력", "최근날짜", "인상기준일", "담당자"],
+                                    height=calc_table_height(_itg_cust_df, max_rows=14),
+                                    column_width_overrides={
+                                        "거래처": 170,
+                                        "품목코드": 145,
+                                        "점착제코드": 74,
+                                        "점착제명": 52,
+                                        "재단구분": 62,
+                                        "기준폭이력": 52,
+                                        "가로폭이력": 150,
+                                        "최근날짜": 72,
+                                        "인상기준일": 70,
+                                        "인상률(%)": 58,
+                                        "레퍼런스단가": 68,
+                                        "최근단가": 54,
+                                        "출고횟수": 46,
+                                        "월평균_출고량": 66,
+                                        "월평균_매출": 70,
+                                        "총량_M2": 78,
+                                        "매출액": 88,
+                                        "담당자": 54,
+                                    },
+                                    center_cols=["점착제코드", "재단구분", "기준폭이력"],
+                                )
 
                             st.markdown("#### 선택 품목 원자료")
                             if raw_df.empty:
