@@ -1207,6 +1207,20 @@ def reset_filter_state_defaults(date_min=None, date_max=None, reset_applied=True
     st.session_state["flt_widget_sel_adh"] = []
     st.session_state["flt_prod_option_query"] = ""
     st.session_state["flt_adh_option_query"] = ""
+    # 상단 스펙 검색 입력값(원지·이형지·점착제)도 함께 초기화
+    for _spec_key in (
+        "product_search_facestock",
+        "product_search_facestock_spec",
+        "product_search_liner",
+        "product_search_liner_spec",
+        "product_search_adhesive",
+        "qc2_facestock",
+        "qc2_facestock_spec",
+        "qc2_liner",
+        "qc2_liner_spec",
+        "qc2_adhesive",
+    ):
+        st.session_state[_spec_key] = ""
     default_start_date = get_default_filter_start_date(date_min, date_max)
     if default_start_date is not None:
         if reset_applied:
@@ -6931,6 +6945,16 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                 _qc2_cost_info,
                                 caption="선택한 품목코드의 제조원가 — [견적 레퍼런스] 탭의 원가 카드와 동일한 데이터를 표시합니다. (위 드롭다운에서 고른 1개 품목)",
                             )
+                        # 6) 거래처별 출고 이력은 좌측 검색탭에서 거래처를 선택했더라도
+                        #    선택 품목에 대한 모든 거래처의 출고 내역을 보여줘야 하므로
+                        #    '거래처' 조건만 제외한 스코프를 별도로 계산한다.
+                        _qc2_allcust_base = apply_filters(
+                            rec,
+                            dept_col=dept_col, manager_col=manager_col,
+                            sel_dept=sel_dept, sel_manager=sel_manager, sel_cust=[],
+                            sel_prod=sel_prod, sel_adh=sel_adh,
+                            start_ts=start_ts, end_ts=end_ts,
+                        )
                         for _qc2_bi, _qc2_code in enumerate(_qc2_selected_codes, start=1):
                             _qc2_code = str(_qc2_code)
                             st.markdown("---")
@@ -6956,6 +6980,17 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                 )
 
                             _qc2_src = q_recent[q_recent["품목코드"].astype(str) == _qc2_code].copy() if "품목코드" in q_recent.columns else pd.DataFrame()
+                            # 모든 거래처 포함 소스 (사이드바 거래처 필터 무시 · 기간/부서/담당자/품목/점착제 필터는 동일 적용)
+                            _qc2_src_all = (
+                                _qc2_allcust_base[_qc2_allcust_base["품목코드"].astype(str) == _qc2_code].copy()
+                                if ("품목코드" in _qc2_allcust_base.columns and not _qc2_allcust_base.empty)
+                                else _qc2_src.copy()
+                            )
+                            if "단가(원/M2)" in _qc2_src_all.columns:
+                                _qc2_src_all = _qc2_src_all[_qc2_src_all["단가(원/M2)"].notna() & (_qc2_src_all["단가(원/M2)"] > 0)]
+                            for _qc2_ac in ("품목코드", "품목명(공식)"):
+                                if _qc2_ac in _qc2_src_all.columns:
+                                    _qc2_src_all = _qc2_src_all.loc[~to_text_series(_qc2_src_all[_qc2_ac]).str.contains("샘플", case=False, na=False)]
                             # ── 3) 견적 진행업체 선택 (유사품목군 분석·매출분석에만 적용) ──
                             st.markdown("#### 3) 견적 진행업체 선택")
                             st.caption(
@@ -7283,7 +7318,8 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
 
                             # ── 6) 거래처별 출고 이력 + 원자료 보기 (품목검색 탭과 동일) ──
                             st.markdown("#### 6) 거래처별 출고 이력 (품목검색 탭과 동일)")
-                            _qc2_cust_df = build_customer_history_table(_qc2_src)
+                            st.caption("좌측 검색탭에서 거래처를 선택했더라도, 위에서 선택한 품목에 대한 모든 거래처의 출고 내역이 표시됩니다 — 견적 단가를 다른 업체들과 비교할 수 있습니다.")
+                            _qc2_cust_df = build_customer_history_table(_qc2_src_all)
 
                             if not _qc2_cust_df.empty and "최근날짜" in _qc2_cust_df.columns and "최근단가" in _qc2_cust_df.columns:
                                 _qc2_rule_df = build_default_quote_price_rules(default_date=_qc2_rule_date, target_product_code=_qc2_code)
@@ -7374,7 +7410,7 @@ if active_main_tab == "🧭 견적 레퍼런스(업체별)":
                                     st.info("위 '거래처별 출고 이력'에서 거래처 행을 클릭하면 해당 거래처·품목·점착제의 원자료 전체(날짜 최신순)가 여기에 표시됩니다.")
                                 else:
                                     _qc2_sel_row = _qc2_cust_df.iloc[int(_qc2_raw_rows[0])]
-                                    _qc2_raw_matched = _qc2_src.copy()
+                                    _qc2_raw_matched = _qc2_src_all.copy()
                                     for _qc2_c in ["거래처", "품목코드", "점착제코드", "점착제명"]:
                                         if _qc2_c in _qc2_raw_matched.columns:
                                             _qc2_left = _qc2_raw_matched[_qc2_c].fillna("").astype(str).str.strip().replace({"nan": "", "None": "", "NaT": ""})
